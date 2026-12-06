@@ -63,5 +63,5 @@ official 2.2.27 appliance. A separate fresh release-artifact deployment passed
 11 network assertions before backup and restoration and 11 after restoration,
 including live and cold backup checksums and complete teardown. The 1.0.0
 release requires its own successful CI163 run. Interactive browser VNC,
-other storage drivers/kernels, performance SLA, Chromebook-specific hardware
+other storage drivers/kernels, performance SLA, hardware-specific compatibility
 and physical-node HA are not qualified. No automatic production deployment.

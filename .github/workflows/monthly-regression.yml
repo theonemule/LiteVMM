@@ -216,6 +216,6 @@ jobs:
             echo 'Release/tag already exists; refusing replacement'
             exit 1
           fi
-          gh release create v1.0.0 --target "$GITHUB_SHA" --title 'LiteVMM 1.0.0' --notes 'First stable release: promotes the validated 0.13.0 implementation. Native Linux/KVM, peer storage and backup/restore, Docker and remote OCI support. Verified against official LiteFW 2.2.27 in nested hardware KVM. See README and docs/PRODUCTION_QUALIFICATION.md for supported deployment scope, Chromebook preflight and limitations. No production deployment performed.' release-assets/*
+          gh release create v1.0.0 --target "$GITHUB_SHA" --title 'LiteVMM 1.0.0' --notes 'First stable release: promotes the validated 0.13.0 implementation. Native Linux/KVM, peer storage and backup/restore, Docker and remote OCI support. Verified against official LiteFW 2.2.27 in nested hardware KVM. See README and docs/PRODUCTION_QUALIFICATION.md for supported deployment scope, x86-64 installation prerequisites and limitations. No production deployment performed.' release-assets/*
           test "$(gh api "repos/$GH_REPO/git/ref/tags/v1.0.0" --jq .object.sha)" = "$GITHUB_SHA"
           gh release view v1.0.0 --json isDraft,isPrerelease,assets | jq -e '.isDraft==false and .isPrerelease==false and (.assets|length==6)'
