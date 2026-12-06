@@ -1,4 +1,4 @@
-# LiteVMM 0.12
+# LiteVMM 1.0.0
 
 > **Documentation** lives in its own repository,
 > [theonemule/LiteVMM-Docs](https://github.com/theonemule/LiteVMM-Docs): the
@@ -10,6 +10,29 @@
 LiteVMM is a deliberately minimalist infrastructure API and console with selectable backup-only, VM + backup, Docker + backup, or VM + Docker + backup profiles. It is built from Bash, the Linux filesystem, native virtualization/container CLIs, fcgiwrap, and a small HTTP server. Debian uses systemd/Nginx, while Alpine uses OpenRC/lighttpd. LiteVMM includes a static Bootstrap console with no Node, PHP, application server, or front-end build runtime. Peer storage uses NFS carried through the existing LiteVMM WebSocket endpoint. Native LiteVMM installs on a VM or physical host use the Linux kernel NFSv4 stack for every workload profile; only the unprivileged LiteVMM storage container image uses a userspace NFSv3 server.
 
 There is no application database, no libvirt dependency, no Python/Node backend, no custom userspace filesystem, and no container-management framework. The intent is a small, inspectable hypervisor: QEMU/KVM configuration and virtual disks are filesystem-backed and kept in separate roots, while Docker remains authoritative for its own objects. The existing `vmapi` name remains for the core command and filesystem layout. LiteVMM 0.10 intentionally removes the retired custom-filesystem, per-volume share, backup-upload, and per-disk replication transport interfaces.
+
+## Installation on repurposed x86-64 hardware (including Chromebooks)
+
+Use a native supported Linux installation (Alpine or Debian family), not a
+ChromeOS Crostini container unless hardware KVM is actually available inside it.
+Check `uname -m`, `grep -E 'vmx|svm' /proc/cpuinfo` and `test -c /dev/kvm`
+before installing. Firmware, kernel, storage and NIC support vary by Chromebook.
+Chromebook hardware is not independently qualified.
+
+Download the source archive and SHA256SUMS from the matching GitHub release,
+verify the source archive checksum, extract it and run:
+
+```bash
+sudo ./install.sh --profile virtualization --port 5186
+```
+
+Use a separate management interface and isolated test bridges for the guest WAN
+and LAN. Do not bridge both firewall sides onto the same physical network or
+replace your existing router until the guest is installed and tested.
+Keep a local console available, use trusted HTTPS or an SSH tunnel for
+management, and check that each required Ethernet adapter is supported by
+the Linux kernel. Do not assume that USB NIC passthrough, firmware or power
+recovery behavior has been qualified on your specific device.
 
 ## Architecture
 
