@@ -1,4 +1,4 @@
-# LiteVMM 1.0.0
+# LiteVMM 1.0.1
 
 > **Documentation** lives in its own repository,
 > [theonemule/LiteVMM-Docs](https://github.com/theonemule/LiteVMM-Docs): the
@@ -11,7 +11,16 @@ LiteVMM is a deliberately minimalist infrastructure API and console with selecta
 
 There is no application database, no libvirt dependency, no Python/Node backend, no custom userspace filesystem, and no container-management framework. The intent is a small, inspectable hypervisor: QEMU/KVM configuration and virtual disks are filesystem-backed and kept in separate roots, while Docker remains authoritative for its own objects. The existing `vmapi` name remains for the core command and filesystem layout. LiteVMM 0.10 intentionally removes the retired custom-filesystem, per-volume share, backup-upload, and per-disk replication transport interfaces.
 
-## Install on x86-64 Linux hardware
+## Bare-metal x86-64 installation
+
+The native appliance ISO is the primary release artifact. See [ISO installation
+and build instructions](iso/README.md). GitHub Actions builds and tests the ISO
+on the self-hosted ci163-litevmm runner before publishing a release.
+
+The optional storage companion is available from GitHub Container Registry:
+`docker pull ghcr.io/theonemule/litevmm-storage:1.0.0`.
+
+## Install on existing x86-64 Linux hardware
 
 Use a native supported Linux installation (Alpine or Debian family) with
 hardware virtualization enabled in firmware. Before installing, verify:
