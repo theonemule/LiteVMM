@@ -2,11 +2,9 @@ name: Monthly LiteVMM build and regression
 
 on:
   push:
-    branches: [main]
-    paths:
-      - '.github/workflows/monthly-regression.yml'
+    branches: [main, qualification/0.13.0]
   schedule:
-    - cron: '15 14 * * 5'
+    - cron: '15 14 1 * *'
   workflow_dispatch:
 
 permissions:
@@ -17,32 +15,19 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  first-friday:
-    runs-on: ubuntu-24.04
-    outputs:
-      enabled: ${{ steps.guard.outputs.enabled }}
-    steps:
-      - name: Run only on the first Friday (or manual dispatch)
-        id: guard
-        shell: bash
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" != schedule || $(date -u +%d) -le 7 ]]; then
-            echo enabled=true >> "$GITHUB_OUTPUT"
-          else
-            echo enabled=false >> "$GITHUB_OUTPUT"
-            echo "Skipping: this Friday is not the first Friday." >> "$GITHUB_STEP_SUMMARY"
-          fi
-
   verify:
-    needs: first-friday
-    if: needs.first-friday.outputs.enabled == 'true'
-    # Use the physical CI163 runner only once registration is fully enabled.
-    runs-on: ${{ vars.CI163_READY == 'true' && 'ci163-litevmm' || 'ubuntu-24.04' }}
+    # Never report a hosted-runner substitute as production qualification.
+    runs-on: [self-hosted, ci163-litevmm]
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+
+      - name: Require trusted physical runner
+        shell: bash
+        run: |
+          test "$RUNNER_ENVIRONMENT" = self-hosted || { echo 'CI163 is not enabled; required qualification unavailable' >&2; exit 1; }
 
       - name: Install CLI and QEMU tooling
         shell: bash
@@ -67,13 +52,41 @@ jobs:
           bash tests/inventory-capability-test.sh
           bash tests/peer-syntax-test.sh
           bash tests/metrics-smoke-test.sh
-          bash tests/websocket-transport-test.sh
+          bash tests/ci-transport-test.sh
           bash tests/peer-smoke-test.sh
 
-      - name: Real VM creation and KVM lifecycle on the CI163 host
-        if: runner.environment == 'self-hosted'
+      - name: Required native nested KVM appliance qualification (two clean cycles)
         shell: bash
-        run: bash tests/ci-kvm-lifecycle.sh
+        env:
+          LITEVMM_CLOUD_IMAGE: ${{ vars.LITEVMM_CLOUD_IMAGE }}
+          LITEVMM_CLOUD_SHA256: ${{ vars.LITEVMM_CLOUD_SHA256 }}
+          LITEVMM_FIREWALL_ISO: ${{ vars.LITEVMM_FIREWALL_ISO }}
+          LITEVMM_FIREWALL_SHA256: ${{ vars.LITEVMM_FIREWALL_SHA256 }}
+          LITEVMM_FIREWALL_REVISION: ${{ vars.LITEVMM_FIREWALL_REVISION }}
+          LITEVMM_FIREWALL_PROVENANCE: ${{ vars.LITEVMM_FIREWALL_PROVENANCE }}
+        run: |
+          set -euo pipefail
+          # The runner-local manifest is a restricted non-secret configuration
+          # file, never a workflow artifact or repository credential.
+          f="$HOME/.local/state/litevmm-ci-qualification/inputs.env"
+          if [[ -r "$f" ]]; then
+            while IFS='=' read -r k v; do
+              case "$k" in
+                LITEVMM_CLOUD_IMAGE|LITEVMM_CLOUD_SHA256|LITEVMM_FIREWALL_ISO|LITEVMM_FIREWALL_SHA256|LITEVMM_FIREWALL_REVISION|LITEVMM_FIREWALL_PROVENANCE|LITEVMM_FIREWALL_ARTIFACT_KIND)
+                  [[ -n "${!k:-}" ]] || export "$k=$v";;
+              esac
+            done < "$f"
+          fi
+          bash tests/nested-lab/ci-qualify.sh
+
+      - name: Upload nested qualification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: litevmm-nested-evidence
+          path: dist/nested-evidence/
+          if-no-files-found: warn
+          retention-days: 30
 
       - name: Build LiteVMM storage Docker image
         shell: bash
@@ -88,7 +101,7 @@ jobs:
           set -euo pipefail
           name="litevmm-monthly-$GITHUB_RUN_ID"
           password="$(openssl rand -hex 24)"
-          trap 'docker logs "$name" 2>&1 | tail -80 || true; docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+          trap 'docker logs "$name" 2>&1 | tail -80 || true; docker rm -fv "$name" >/dev/null 2>&1 || true' EXIT
           docker run -d --name "$name" \
             -e VMAPI_HTTP_USER=admin -e "VMAPI_HTTP_PASSWORD=$password" \
             -p 127.0.0.1::5186 litevmm-storage:monthly-ci >/dev/null
@@ -126,7 +139,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-      - name: Describe the host-level acceptance gap
+      - name: Report qualification scope
         if: always()
         shell: bash
         run: |
@@ -135,8 +148,11 @@ jobs:
             echo 'CLI VM create/backup/restore, Docker control API, peer and storage'
             echo 'regressions run in isolated fixtures; the backup-storage Docker image'
             echo 'is built and exercised over authenticated HTTP.'
-            echo 'Booting a guest VM and managing a real Docker daemon through an'
-            echo 'installed LiteVMM hypervisor still requires a disposable VM/KVM'
-            echo 'runner or an explicitly provisioned dedicated integration host.'
+            if [[ "$RUNNER_ENVIRONMENT" != self-hosted ]]; then
+              echo 'INCOMPLETE: real KVM lifecycle gate was skipped on the hosted runner.'
+            else
+              echo 'The physical-host KVM lifecycle step is required; see its actual result.'
+            fi
+            echo 'Native nested qualification requires two clean cycles and pinned artifact checksums; see its actual result.'
             echo 'No release or production deployment is performed.'
           } >> "$GITHUB_STEP_SUMMARY"

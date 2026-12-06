@@ -181,9 +181,22 @@
   }
 
   function activeHost() {
-    if (!state.remotePeerId) return { name: state.hostCatalog.local?.name || 'Local host', remote: false };
+    if (!state.remotePeerId) return { name: state.hostCatalog.local?.name || 'Local host', remote: false, nodeId: state.hostCatalog.local?.node_id || '', url: location.origin };
     const peer = state.hostCatalog.peers.find(candidate => candidate.node_id.toLowerCase() === state.remotePeerId);
-    return { name: peer?.name || peer?.label || 'Paired host', remote: true };
+    return { name: peer?.name || peer?.label || 'Paired host', remote: true, nodeId: peer?.node_id || state.remotePeerId, url: peer?.url || '' };
+  }
+
+  function peerWebUrl(path, peerId = state.remotePeerId) {
+    const peer = state.hostCatalog.peers.find(candidate => String(candidate.node_id || '').toLowerCase() === String(peerId || '').toLowerCase());
+    if (!peer?.url) throw new Error('The selected peer does not have a browser endpoint configured.');
+    const base = `${String(peer.url).replace(/\/+$/, '').replace(/\/(?:api|peer-api)$/,'')}/`;
+    return new URL(String(path || '').replace(/^\/+/, ''), base).href;
+  }
+
+  function peerWebSocketUrl(path, peerId = state.remotePeerId) {
+    const url = new URL(peerWebUrl(path, peerId));
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    return url.href;
   }
 
   function renderHostSelector() {
@@ -668,6 +681,8 @@ ${commandLine(ci)} < user-data`;
   // and paired hosts. The full report lives on the System information page.
   async function loadDashboard() {
     const vmCap = hasCap('qemu-kvm'), dockerCap = hasCap('docker');
+    const selectedHost = activeHost();
+    const selectedScope = selectedHost.remote ? 'Remote peer' : 'Local host';
     const results = await Promise.allSettled([
       vmCap ? request('/vms') : Promise.resolve([]),
       dockerCap ? request('/docker/containers') : Promise.resolve([]),
@@ -691,17 +706,22 @@ ${commandLine(ci)} < user-data`;
         {key:'memory',label:'Memory',cols:'col-md-6'}, {key:'disk',label:'Storage',cols:'col-md-6'}
       ]), '<span class="small text-secondary">5 second refresh</span>')}</div>
       <div class="row g-3">
-        <div class="col-xl-6">${card('This host', hostSummary(), '<button class="btn btn-sm btn-outline-primary" id="overviewSystemInfoBtn">Full system information</button>')}</div>
+        <div class="col-xl-6">${card(`Selected host · ${selectedHost.name}`, hostSummary(), '<button class="btn btn-sm btn-outline-primary" id="overviewSystemInfoBtn">Full system information</button>')}</div>
         <div class="col-xl-6">${card('Paired hosts', pairedHostsSummary(peers), '<a class="btn btn-sm btn-outline-secondary" href="#cluster">Manage</a>')}</div>
       </div>
-      <div class="mt-4">${card('Tools', `<div class="action-row justify-content-start"><button class="btn btn-outline-primary" id="overviewCertificatesBtn">Certificate management</button>${hasCap('host-terminal')?'<button class="btn btn-outline-primary" id="overviewHostTerminalBtn">Host terminal</button>':''}${hasCap('files')?'<button class="btn btn-outline-primary" id="overviewFileBrowserBtn">File browser</button>':''}<button class="btn btn-outline-secondary" id="overviewLogsBtn">Service logs</button></div>`)}</div>`;
+      <div class="mt-4">${card(`Administration · ${selectedHost.name}`, `<div class="d-flex flex-wrap align-items-center gap-2 mb-3"><span class="badge ${selectedHost.remote?'text-bg-primary':'text-bg-secondary'}">${selectedScope}</span><span class="small text-secondary">These tools administer ${esc(selectedHost.name)}.</span></div><div class="action-row justify-content-start"><button class="btn btn-outline-primary" id="overviewCertificatesBtn">Certificates</button>${hasCap('host-terminal')?'<button class="btn btn-outline-primary" id="overviewHostTerminalBtn">Host terminal</button>':''}${hasCap('files')?'<button class="btn btn-outline-primary" id="overviewFileBrowserBtn">File browser</button>':''}<button class="btn btn-outline-secondary" id="overviewLogsBtn">Service logs</button></div>`)}</div>`;
     if (state.cache.hostMetrics) renderHostMetrics(state.cache.hostMetrics);
     startDashboardMetrics();
     checkPairedHosts(peers);
     $('#overviewSystemInfoBtn')?.addEventListener('click',()=>{ location.hash=`#system${state.remotePeerId?`?peer=${encodeURIComponent(state.remotePeerId)}`:''}`; });
-    $('#overviewCertificatesBtn')?.addEventListener('click',()=>{ location.hash='#admin'; });
+    $('#overviewCertificatesBtn')?.addEventListener('click',()=>{ location.hash=hostRouteHash('admin',state.remotePeerId); });
     $('#overviewHostTerminalBtn')?.addEventListener('click',openHostTerminal);
-    $('#overviewFileBrowserBtn')?.addEventListener('click',()=>window.open('/files.html','vmapi-file-browser','noopener'));
+    $('#overviewFileBrowserBtn')?.addEventListener('click',()=>{
+      const host=activeHost();
+      const q=new URLSearchParams({host:host.name,scope:host.remote?'remote':'local'});
+      if(state.remotePeerId)q.set('peer',state.remotePeerId);
+      window.open(`/files.html?${q.toString()}`,`vmapi-file-browser-${state.remotePeerId||'local'}`,'noopener');
+    });
     $('#overviewLogsBtn').onclick=openHostLogs;
   }
 
@@ -749,14 +769,17 @@ ${commandLine(ci)} < user-data`;
 
   async function openHostTerminal(){
     try {
+      const host=activeHost();
       const session=await request('/host/terminal/session',{method:'POST',form:{}});
-      window.open(session.url,'vmapi-host-terminal','noopener');
+      const target=host.remote ? peerWebUrl(session.url,state.remotePeerId) : session.url;
+      window.open(target,`vmapi-host-terminal-${state.remotePeerId||'local'}`,'noopener');
     } catch(e) { toast(e.message,'Host terminal failed'); }
   }
 
   async function openHostLogs(){
+    const host=activeHost();
     const render=items=>table(['Source','Message'],items.map(x=>`<tr><td><span class="badge text-bg-secondary">${esc(x.source)}</span></td><td class="mono small text-break">${esc(x.message)}</td></tr>`),'No readable diagnostic logs.');
-    modal({eyebrow:'Host diagnostics',title:'Service logs',size:'xl',body:`<div class="d-flex flex-column flex-sm-row gap-2 mb-3"><select id="hostLogSource" class="form-select form-select-sm" style="max-width:16rem"><option value="all">All sources</option><option value="system">System</option><option value="overlay">Overlay / WSVPN</option><option value="docker">Docker</option><option value="fcgi">API / fcgiwrap</option><option value="ttyd">Terminal broker</option><option value="transport">WebSocket transports</option></select><button id="refreshHostLogsBtn" class="btn btn-sm btn-outline-secondary" type="button">Refresh</button></div><div id="hostLogTable">Loading logs...</div>`});
+    modal({eyebrow:`Host diagnostics · ${host.remote?'Remote peer':'Local host'}`,title:`Service logs · ${host.name}`,size:'xl',body:`<div class="d-flex flex-column flex-sm-row gap-2 mb-3"><select id="hostLogSource" class="form-select form-select-sm" style="max-width:16rem"><option value="all">All sources</option><option value="system">System</option><option value="overlay">Overlay / WSVPN</option><option value="docker">Docker</option><option value="fcgi">API / fcgiwrap</option><option value="ttyd">Terminal broker</option><option value="transport">WebSocket transports</option></select><button id="refreshHostLogsBtn" class="btn btn-sm btn-outline-secondary" type="button">Refresh</button></div><div id="hostLogTable">Loading logs...</div>`});
     const el=$('#formModal');
     const load=async()=>{const target=$('#hostLogTable',el);target.innerHTML='<div class="text-secondary small">Loading logs...</div>';try{target.innerHTML=render(await request(`/logs?source=${encodeURIComponent($('#hostLogSource',el).value)}&limit=500`));}catch(e){target.innerHTML=`<div class="alert alert-danger mb-0">${esc(e.message)}</div>`;}};
     $('#hostLogSource',el).onchange=load;
@@ -862,9 +885,16 @@ ${commandLine(ci)} < user-data`;
 
   async function openConsole(name) {
     try {
+      const host=activeHost();
       const session = await request(`/vms/${encodeURIComponent(name)}/console/session`, { method:'POST', form:{open:'1'} });
-      toast(`${name}: console opened`);
-      setTimeout(() => window.open(session.url, `vmapi-console-${name}`, 'noopener'), 1500);
+      const q=new URLSearchParams({vm:name,path:session.path,token:session.token,host:host.name});
+      if(state.remotePeerId){
+        q.set('peer',state.remotePeerId);
+        q.set('ws',peerWebSocketUrl(session.path,state.remotePeerId));
+      }
+      const consoleUrl=`/console.html?${q.toString()}`;
+      toast(`${name}: console opened on ${host.name}`);
+      setTimeout(() => window.open(consoleUrl, `vmapi-console-${state.remotePeerId||'local'}-${name}`, 'noopener'), 1500);
     } catch (e) { toast(e.message, 'Console failed'); }
   }
 

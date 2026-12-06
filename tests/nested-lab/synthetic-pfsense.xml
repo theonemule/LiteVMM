@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<pfsense>
+  <system><hostname>synthetic-gateway</hostname><domain>qual.test</domain></system>
+  <interfaces>
+    <wan><if>wan0</if><ipaddr>10.77.0.2</ipaddr><subnet>24</subnet></wan>
+    <lan><if>lan0</if><ipaddr>10.88.0.1</ipaddr><subnet>24</subnet></lan>
+    <opt1><if>vlan200</if><ipaddr>10.89.0.1</ipaddr><subnet>24</subnet></opt1>
+  </interfaces>
+  <vlans><vlan><if>trunk0</if><tag>200</tag><vlanif>vlan200</vlanif></vlan></vlans>
+  <dhcpd>
+    <lan><enable/><range><from>10.88.0.100</from><to>10.88.0.150</to></range><staticmap><mac>LAB_CLIENT_MAC</mac><ipaddr>10.88.0.110</ipaddr><hostname>qual-lan</hostname></staticmap></lan>
+    <opt1><enable/><range><from>10.89.0.100</from><to>10.89.0.150</to></range></opt1>
+  </dhcpd>
+  <unbound><hosts><host>testhost</host><domain>qual.test</domain><ip>10.88.0.123</ip></hosts></unbound>
+  <filter><rule><type>pass</type><interface>lan</interface><ipprotocol>inet</ipprotocol><source><network>lan</network></source><destination><network>wan</network></destination><descr>Synthetic LAN to WAN</descr></rule></filter>
+  <nat><outbound><mode>automatic</mode></outbound><rule><interface>wan</interface><protocol>tcp</protocol><destination><network>wanip</network><port>9090</port></destination><target>10.88.0.110</target><local-port>8080</local-port><descr>Synthetic WAN port forward</descr></rule></nat>
+</pfsense>

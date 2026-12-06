@@ -13,8 +13,10 @@ URL=https://peer-a:5186
 CFG
 
 image_json(){
+local lower="$TEST_ROOT/layers/l1:$TEST_ROOT/layers/l2"
+[[ ${FAKE_SINGLE_LAYER:-false} != true ]] || lower=""
 cat <<JSON
-[{"Id":"$FAKE_IMAGE_ID","RepoTags":["remote/app:2"],"RepoDigests":[],"Config":{"Env":["MODE=prod"],"WorkingDir":"/work","User":"","StopSignal":"SIGTERM","Entrypoint":["/bin/sh","-c"],"Cmd":["echo hi"],"ExposedPorts":{"8080/tcp":{}},"Volumes":null,"Labels":{"app":"remote"}},"GraphDriver":{"Name":"overlay2","Data":{"UpperDir":"$TEST_ROOT/layers/top","LowerDir":"$TEST_ROOT/layers/l1:$TEST_ROOT/layers/l2"}}}]
+[{"Id":"$FAKE_IMAGE_ID","RepoTags":["remote/app:2"],"RepoDigests":[],"Config":{"Env":["MODE=prod"],"WorkingDir":"/work","User":"","StopSignal":"SIGTERM","Entrypoint":["/bin/sh","-c"],"Cmd":["echo hi"],"ExposedPorts":{"8080/tcp":{}},"Volumes":null,"Labels":{"app":"remote"}},"GraphDriver":{"Name":"overlay2","Data":{"UpperDir":"$TEST_ROOT/layers/top","LowerDir":"$lower"}}}]
 JSON
 }
 export -f image_json
@@ -45,6 +47,10 @@ cat >"$T/bin/mount" <<'MOCK'
 set -Eeuo pipefail
 printf 'mount' >>"$TEST_ROOT/mount.log"; printf ' %q' "$@" >>"$TEST_ROOT/mount.log"; printf '\n' >>"$TEST_ROOT/mount.log"
 target=${!#}; mkdir -p "$target"; touch "$target/.fake-mount"
+MOCK
+cat >"$T/bin/exportfs" <<'MOCK'
+#!/usr/bin/env bash
+printf 'exportfs' >>"$TEST_ROOT/exportfs.log"; printf ' %q' "$@" >>"$TEST_ROOT/exportfs.log"; printf '\n' >>"$TEST_ROOT/exportfs.log"
 MOCK
 cat >"$T/bin/mountpoint" <<'MOCK'
 #!/usr/bin/env bash
@@ -96,6 +102,7 @@ export VMAPI_CONFIG=/dev/null VMAPI_LIB="$ROOT/lib/common.sh"
 export DOCKER_BIN="$T/bin/docker" VMAPI_PEERCTL="$T/bin/peerctl" VMAPI_BACKPLANECTL="$T/bin/backplanectl"
 export VMAPI_PEER_ROOT="$T/peers" VMAPI_DOCKER_ROOTFS_EXPORT_ROOT="$T/shared/docker-rootfs"
 export VMAPI_MOUNT_BIN="$T/bin/mount" VMAPI_UMOUNT_BIN="$T/bin/umount" VMAPI_MOUNTPOINT_BIN="$T/bin/mountpoint"
+export VMAPI_EXPORTFS="$T/bin/exportfs"
 export VMAPI_JQ=/usr/bin/jq FAKE_PEER_SHARED="$T/peer-shared"
 
 # Source-side expose mounts Docker's existing immutable overlay layers. It must
@@ -105,6 +112,21 @@ out=$(bash "$ROOT/bin/docker-rootfsctl" expose remote/app:2)
 [[ "$out" == *'"backend":"overlay2"'* && "$out" == *'"reused":false'* ]]
 [[ -s "$T/shared/docker-rootfs/$EID/image.json" ]]
 grep -Fq "lowerdir=$T/layers/top:$T/layers/l1:$T/layers/l2" "$T/mount.log"
+grep -Fq 'nfs_export=on' "$T/mount.log"
+grep -Fq 'fsid=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' "$T/exportfs.log"
+grep -Fq "127.0.0.1:$T/shared/docker-rootfs/$EID/rootfs" "$T/exportfs.log"
+bash "$ROOT/bin/docker-rootfsctl" suspend-exports
+bash "$ROOT/bin/docker-rootfsctl" resume-exports
+grep -Fq "exportfs -u 127.0.0.1:$T/shared/docker-rootfs/$EID/rootfs" "$T/exportfs.log"
+
+# Single-layer images cannot use a lower-only overlay mount.
+bash "$ROOT/bin/docker-rootfsctl" unexpose "$EID" >/dev/null
+export FAKE_SINGLE_LAYER=true
+out=$(bash "$ROOT/bin/docker-rootfsctl" expose remote/app:2)
+[[ "$out" == *'"backend":"overlay2-bind"'* ]]
+grep -Fq "mount --bind $T/layers/top $T/shared/docker-rootfs/$EID/rootfs" "$T/mount.log"
+grep -Fq "mount -o remount\,bind\,ro $T/shared/docker-rootfs/$EID/rootfs" "$T/mount.log"
+unset FAKE_SINGLE_LAYER
 
 # Destination-side prepare discovers the peer, asks it to expose the rootfs,
 # mounts the existing backplane, and creates only a metadata-only scratch stub.

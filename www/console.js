@@ -7,6 +7,10 @@
   const vm = params.get('vm') || '';
   const path = params.get('path') || '';
   const token = params.get('token') || '';
+  const requestedPeer = params.get('peer') || '';
+  const peer = /^[a-f0-9]{32}$/i.test(requestedPeer) ? requestedPeer.toLowerCase() : '';
+  const host = params.get('host') || 'Local host';
+  const wsOverride = params.get('ws') || '';
   const title = document.querySelector('#consoleTitle');
   const state = document.querySelector('#consoleState');
   const screen = document.querySelector('#consoleScreen');
@@ -17,7 +21,7 @@
   let rfb = null;
   let timer = null;
 
-  title.textContent = vm || 'Console';
+  title.textContent = vm ? `${vm} · ${host}` : `Console · ${host}`;
 
   function setState(message, tone = 'secondary') {
     state.textContent = message;
@@ -25,7 +29,9 @@
   }
 
   function sessionRequest(method, body) {
-    return fetch(`/api/vms/${encodeURIComponent(vm)}/console/session`, {
+    const remotePath=`/vms/${encodeURIComponent(vm)}/console/session`;
+    const target=peer?`/api/cluster/peers/${encodeURIComponent(peer)}/proxy?path=${encodeURIComponent(remotePath)}`:`/api${remotePath}`;
+    return fetch(target, {
       method,
       credentials: 'same-origin',
       keepalive: method === 'DELETE',
@@ -56,7 +62,7 @@
       const RFB = mod.default;
       const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
       const wsPath = path.startsWith('/') ? path.slice(1) : path;
-      const wsUrl = new URL(`${scheme}://${location.host}/${wsPath}`);
+      const wsUrl = wsOverride ? new URL(wsOverride) : new URL(`${scheme}://${location.host}/${wsPath}`);
       rfb = new RFB(screen, wsUrl.href, { credentials: {} });
       rfb.scaleViewport = true;
       rfb.resizeSession = false;

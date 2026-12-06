@@ -49,6 +49,13 @@ vmapi_effective_profile() {
 
 vmapi_has_capability() {
   local cap=$1
+  # Backup-only is an explicit boundary even when QEMU or Docker remains
+  # installed after a profile change. Other profiles retain runtime discovery.
+  if [[ $VMAPI_PROFILE == backup ]]; then
+    case "$cap" in
+      qemu-kvm|backup-create|vm-network|vm-console|storage|cloud-init|replication-source|docker|compose|container-terminal|registry|peer-volume-client|backplane-client) return 1;;
+    esac
+  fi
   case "$cap" in
     api|system|metrics|cluster|admin|backup|backup-storage) return 0;;
     qemu-kvm|backup-create|vm-network|vm-console|storage|cloud-init|replication-source) vmapi_qemu_available;;
