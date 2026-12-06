@@ -1,0 +1,51 @@
+name: Publish qualified LiteVMM 1.0.1 ISO
+on:
+  push:
+    branches: [release-publish/1.0.1]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: theonemule/LiteVMM
+      QUAL_RUN: "47710290240"
+      QUAL_SHA: "5f4187cf91faad95bc8c160fbbf7b6950a6adc23"
+      RELEASE_SHA: "6fac9fd87f97d20ab29f481ca8b7bebd0002f416"
+      EXPECTED_TREE: "1857490cef3ec5c3fb6e458d1fe477ef30fa7b06"
+      ISO_SHA: "238736533a4e7e9e67924edba7694a219dab0b98568a3c4c8862e63d0c1b0c3a"
+    steps:
+      - name: Require successful build and real hardware qualification
+        run: |
+          set -Eeuo pipefail
+          gh api "repos/$GH_REPO/actions/runs/$QUAL_RUN" | jq -e --arg sha "$QUAL_SHA" '.head_sha==$sha and .status=="completed" and .conclusion=="success"'
+          gh api "repos/$GH_REPO/actions/runs/$QUAL_RUN/jobs" --jq '.jobs' > jobs.json
+          jq -e '[.[]|select(.name=="build" or .name=="qualify")]|length==2 and all(.[]; .conclusion=="success" and (.steps|all(.[]; .conclusion=="success")))' jobs.json
+          for rev in "$QUAL_SHA" "$RELEASE_SHA"; do
+            test "$(gh api "repos/$GH_REPO/git/commits/$rev" --jq .tree.sha)" = "$EXPECTED_TREE"
+          done
+          test "$(gh api "repos/$GH_REPO/branches/main" --jq .commit.sha)" = "$RELEASE_SHA"
+      - name: Download exact qualified ISO and evidence
+        run: |
+          set -Eeuo pipefail
+          gh run download "$QUAL_RUN" -n litevmm-appliance-iso -D dist
+          gh run download "$QUAL_RUN" -n litevmm-appliance-install-evidence -D evidence
+          (cd dist; sha256sum -c SHA256SUMS; printf '%s  litevmm-1.0.1-x86_64.iso\n' "$ISO_SHA" | sha256sum -c -)
+          grep -Fq 'SUCCESS: LiteVMM installed to /dev/vda' evidence/install.log
+          grep -Fq 'LITEVMM FIRSTBOOT COMPLETE' evidence/installed.log
+          grep -Fq 'query-kvm' evidence/installed.log
+          grep -Fq 'vmctl delete iso-smoke' evidence/installed.log
+      - name: Publish native ISO
+        run: |
+          set -Eeuo pipefail
+          if gh release view v1.0.1 >/dev/null 2>&1; then
+            test "$(gh api "repos/$GH_REPO/git/ref/tags/v1.0.1" --jq .object.sha)" = "$RELEASE_SHA"
+            gh release view v1.0.1 --json assets | jq -e '.assets|any(.name=="litevmm-1.0.1-x86_64.iso")'
+          else
+            gh release create v1.0.1 --target "$RELEASE_SHA" --title "LiteVMM 1.0.1 native hypervisor" --notes "Bootable x86-64 Alpine Linux bare-metal installer. Native KVM/QEMU, no Docker required. Offline disk installation, disk boot, authenticated API and nested hardware KVM lifecycle passed on CI163 (Actions run $QUAL_RUN). Optional storage companion: ghcr.io/theonemule/litevmm-storage:1.0.0. Select installation disk carefully: installation erases it. See iso/README.md. Physical device compatibility and UEFI installation are not independently qualified." dist/litevmm-1.0.1-x86_64.iso dist/SHA256SUMS
+          fi
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/v1.0.1" --jq .object.sha)" = "$RELEASE_SHA"
+          gh release view v1.0.1 --json isDraft,isPrerelease,assets | jq -e '.isDraft==false and .isPrerelease==false and (.assets|any(.name=="litevmm-1.0.1-x86_64.iso")) and (.assets|any(.name=="SHA256SUMS"))'
