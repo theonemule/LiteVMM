@@ -2,7 +2,7 @@ name: Monthly LiteVMM build and regression
 
 on:
   push:
-    branches: [main, qualification/0.13.0]
+    branches: [main]
   schedule:
     - cron: '15 14 1 * *'
   workflow_dispatch:
@@ -92,8 +92,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          docker build --pull --tag litevmm-storage:monthly-ci .
-          docker image inspect litevmm-storage:monthly-ci >/dev/null
+          docker build --pull --build-arg LITEVMM_VERSION="$(cat VERSION)" --tag litevmm-storage:monthly-ci .
+          test "$(docker image inspect litevmm-storage:monthly-ci --format '{{index .Config.Labels "org.opencontainers.image.version"}}')" = "$(cat VERSION)"
 
       - name: Start real backup-storage container and probe authenticated API
         shell: bash
@@ -125,7 +125,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          docker save litevmm-storage:monthly-ci | gzip -1 > dist/litevmm-storage-docker-x86_64.tar.gz
+          docker tag litevmm-storage:monthly-ci "litevmm-storage:$(cat VERSION)"
+          docker save "litevmm-storage:$(cat VERSION)" | gzip -1 > dist/litevmm-storage-docker-x86_64.tar.gz
           (cd dist && sha256sum litevmm-storage-docker-x86_64.tar.gz > SHA256SUMS)
 
       - name: Upload validated build artifacts
@@ -154,5 +155,67 @@ jobs:
               echo 'The physical-host KVM lifecycle step is required; see its actual result.'
             fi
             echo 'Native nested qualification requires two clean cycles and pinned artifact checksums; see its actual result.'
-            echo 'No release or production deployment is performed.'
+            echo 'This verification job does not deploy to production.'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  publish-v1:
+    # Explicitly requested 1.0.0 release, not an automatic release of every main push.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release LiteVMM 1.0.0')
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify pinned qualification and build artifacts
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(cat VERSION)" = 1.0.0
+          gh run download "$GITHUB_RUN_ID" -n litevmm-nested-evidence -D evidence
+          gh run download "$GITHUB_RUN_ID" -n litevmm-monthly-storage-build -D storage
+          (cd evidence; sha256sum -c SHA256SUMS)
+          (cd storage; sha256sum -c SHA256SUMS)
+          test "$(cat evidence/litevmm-revision)" = "$GITHUB_SHA"
+          test "$(cat evidence/firewall-artifact-kind)" = official-artifact
+          test "$(cat evidence/firewall-revision)" = 77439dd635a695c19a894114e3378fcfd3c19794
+          grep -Fq 20d9e66f58077336fd6a4f7f4d1079df19c3335ddfc8a17e9d7bd3884c9741b1 evidence/input-checksums.log
+          for n in 1 2; do
+            grep -Fxq "cycle-$n PASS" evidence/gates
+            grep -Fxq CYCLE_PASS "evidence/cycle-$n.log"
+            grep -Fxq 'NETWORK_11_OF_11_PASS cycle' "evidence/cycle-$n.log"
+          done
+          cmp evidence/original-running-vms evidence/final-running-vms
+          mkdir release-assets
+          git archive --format=tar --prefix=litevmm-1.0.0/ "$GITHUB_SHA" | gzip -n -9 >release-assets/litevmm-1.0.0-source.tar.gz
+          cp storage/litevmm-storage-docker-x86_64.tar.gz release-assets/
+          printf '%s\n' "$GITHUB_SHA" >release-assets/SOURCE_REVISION
+          printf '%s\n' "$(git rev-parse HEAD^{tree})" >release-assets/SOURCE_TREE
+          {
+            printf 'LiteVMM version: 1.0.0\nRevision: %s\n' "$GITHUB_SHA"
+            printf 'CI: https://github.com/%s/actions/runs/%s\n' "$GH_REPO" "$GITHUB_RUN_ID"
+            printf 'Official LiteFW 2.2.27 SHA256: 20d9e66f58077336fd6a4f7f4d1079df19c3335ddfc8a17e9d7bd3884c9741b1\n'
+            cat evidence/gates
+            printf '22/22 nested network assertions. No required skips.\n'
+          } >release-assets/QUALIFICATION.txt
+          (cd release-assets; sha256sum litevmm-1.0.0-source.tar.gz litevmm-storage-docker-x86_64.tar.gz SOURCE_REVISION SOURCE_TREE QUALIFICATION.txt >SHA256SUMS; sha256sum -c SHA256SUMS)
+      - name: Publish verified 1.0.0 release
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          test "$(gh api "repos/$GH_REPO/branches/main" --jq .commit.sha)" = "$GITHUB_SHA"
+          if gh api "repos/$GH_REPO/git/ref/tags/v1.0.0" >/dev/null 2>&1 || gh release view v1.0.0 >/dev/null 2>&1; then
+            echo 'Release/tag already exists; refusing replacement'
+            exit 1
+          fi
+          gh release create v1.0.0 --target "$GITHUB_SHA" --title 'LiteVMM 1.0.0' --notes 'First stable release: promotes the validated 0.13.0 implementation. Native Linux/KVM, peer storage and backup/restore, Docker and remote OCI support. Verified against official LiteFW 2.2.27 in nested hardware KVM. See README and docs/PRODUCTION_QUALIFICATION.md for supported deployment scope, x86-64 installation prerequisites and limitations. No production deployment performed.' release-assets/*
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/v1.0.0" --jq .object.sha)" = "$GITHUB_SHA"
+          gh release view v1.0.0 --json isDraft,isPrerelease,assets | jq -e '.isDraft==false and .isPrerelease==false and (.assets|length==6)'

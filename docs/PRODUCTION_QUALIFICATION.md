@@ -1,6 +1,6 @@
-# LiteVMM 0.13.0 production candidate
+# LiteVMM 1.0.0 qualification and support scope
 
-Status: qualification candidate, not a production release. Target is trusted
+1.0.0 promotes the validated 0.13.0 implementation. Target is trusted
 single-administrator deployments; pairing grants substantial host control
 and storage trust. Never pair with untrusted systems or expose administrative
 HTTP, Docker, NFS, terminal or file-management endpoints to the internet.
@@ -11,7 +11,7 @@ HTTP, Docker, NFS, terminal or file-management endpoints to the internet.
 |---|---|
 | Intel x86-64 Linux / libvirt L0, nested KVM | Real L1/L2, VMX and QMP KVM enabled |
 | Alpine 3.22 native LiteVMM | Virtualization, backup-only, Docker, combined profiles |
-| LiteFW 2.2.24 and corrected 2.2.26 (Alpine 3.24) | Installed disk, DHCP/DNS/NAT/DNAT/VLAN/default-deny tests |
+| Official LiteFW 2.2.27 (Alpine 3.24) | Installed disk, DHCP/DNS/NAT/DNAT/VLAN/default-deny tests |
 | Native kernel NFSv4.2 | Actual peer storage, VM backup/replica, Docker volume and OCI |
 | Alpine 3.24 storage container / UNFS3 | Actual native-client NFSv3/WebSocket interop |
 | Docker 28.3.3 overlay2 on Alpine | Local lifecycle, single- and multilayer remote image execution |
@@ -53,14 +53,15 @@ trusted HTTPS and CA rotation, WSS NFS reads/writes, bounded container OOM,
 input rejection, safe VM delete/restore, and failed overlay provisioning
 rollback. Private key/tunnel credential files are root-only. Do not expose
 secrets in artifacts. TLS security depends on platform-maintained packages;
-the Alpine 3.22 lab Lighttpd emitted an upstream OpenSSL EOL warning;
-review distro patch support before deploying.
+the Alpine 3.22 lab uses OpenSSL 3.5 LTS. Apply supported distribution
+security updates and upgrade before distribution support expires.
 
-## Known remaining gates
+## Release qualification and limitations
 
-Official corrected LiteFW image must be qualified byte-for-byte. Latest
-full source revision must pass actual CI163 two-cycle qualification and
-source regression, including the new OCI export/runtime fixes. Browser
-interactive VNC, other storage drivers/kernels, performance SLA and
-physical-node HA are outside this validated matrix. Production version/tag
-and deployment require the release decision; no automatic production deploy.
+The 0.13.0 integrated CI run 47650450635 passed all required gates using the
+official 2.2.27 appliance. A separate fresh release-artifact deployment passed
+11 network assertions before backup and restoration and 11 after restoration,
+including live and cold backup checksums and complete teardown. The 1.0.0
+release requires its own successful CI163 run. Interactive browser VNC,
+other storage drivers/kernels, performance SLA, hardware-specific compatibility
+and physical-node HA are not qualified. No automatic production deployment.

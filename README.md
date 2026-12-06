@@ -1,4 +1,4 @@
-# LiteVMM 0.12
+# LiteVMM 1.0.0
 
 > **Documentation** lives in its own repository,
 > [theonemule/LiteVMM-Docs](https://github.com/theonemule/LiteVMM-Docs): the
@@ -10,6 +10,35 @@
 LiteVMM is a deliberately minimalist infrastructure API and console with selectable backup-only, VM + backup, Docker + backup, or VM + Docker + backup profiles. It is built from Bash, the Linux filesystem, native virtualization/container CLIs, fcgiwrap, and a small HTTP server. Debian uses systemd/Nginx, while Alpine uses OpenRC/lighttpd. LiteVMM includes a static Bootstrap console with no Node, PHP, application server, or front-end build runtime. Peer storage uses NFS carried through the existing LiteVMM WebSocket endpoint. Native LiteVMM installs on a VM or physical host use the Linux kernel NFSv4 stack for every workload profile; only the unprivileged LiteVMM storage container image uses a userspace NFSv3 server.
 
 There is no application database, no libvirt dependency, no Python/Node backend, no custom userspace filesystem, and no container-management framework. The intent is a small, inspectable hypervisor: QEMU/KVM configuration and virtual disks are filesystem-backed and kept in separate roots, while Docker remains authoritative for its own objects. The existing `vmapi` name remains for the core command and filesystem layout. LiteVMM 0.10 intentionally removes the retired custom-filesystem, per-volume share, backup-upload, and per-disk replication transport interfaces.
+
+## Install on x86-64 Linux hardware
+
+Use a native supported Linux installation (Alpine or Debian family) with
+hardware virtualization enabled in firmware. Before installing, verify:
+
+```bash
+uname -m
+grep -E 'vmx|svm' /proc/cpuinfo
+test -c /dev/kvm
+```
+
+The architecture should be x86_64 and the KVM device must be available.
+Use an up-to-date supported Linux kernel and distribution.
+
+Download the source archive and SHA256SUMS from the matching GitHub release.
+Verify the source archive checksum, extract it, enter the extracted directory,
+and run:
+
+```bash
+sudo ./install.sh --profile virtualization --port 5186
+```
+
+Use a separate management interface and isolated test bridges for guest WAN
+and LAN. Do not bridge both firewall sides onto the same physical network or
+replace the existing router until guest operation and recovery are verified.
+Keep a local console available, use trusted HTTPS or an SSH tunnel for
+management, and verify Linux driver support for each Ethernet adapter.
+Specific hardware, firmware and power recovery behavior require local testing.
 
 ## Architecture
 
