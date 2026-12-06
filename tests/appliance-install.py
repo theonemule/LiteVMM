@@ -14,8 +14,8 @@ out.mkdir(parents=True, exist_ok=True)
 def run(q, command, timeout=120):
     marker = '__LITEVMM_' + secrets.token_hex(6) + '__'
     q.sendline(command + '; printf "\\n%s:%s\\n" ' + marker + ' "$?"')
-    q.expect(re.escape(marker) + r':([0-9]+)\r?\n', timeout=timeout)
-    assert q.match.group(1) == '0', f'Guest command failed: {command}'
+    q.expect(re.escape(marker) + r':([0-9]+)\r*\n', timeout=timeout)
+    assert q.match.group(1) == '0', 'Guest command returned a nonzero status'
     q.expect(prompt, timeout=30)
 
 def launch(disk, media, log):
@@ -74,7 +74,10 @@ with tempfile.TemporaryDirectory(prefix='litevmm-iso-') as tmp:
             run(q,'test -c /dev/kvm && test "$(uname -m)" = x86_64 && ! command -v docker')
             run(q,'test "$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:5186/api/system)" = 401')
             q.logfile_read=None
-            run(q, f'curl -fsS -u admin:{password} http://127.0.0.1:5186/api/system >/dev/null')
+            try:
+                run(q, f'curl -fsS -u admin:{password} http://127.0.0.1:5186/api/system >/dev/null')
+            except (pexpect.ExceptionPexpect, AssertionError):
+                raise RuntimeError('Authenticated API probe failed') from None
             q.logfile_read=log
             run(q,'vmctl create iso-smoke --memory 256 --cpus 1 --disk 64M --network none --display none')
             run(q,'vmctl start iso-smoke && test "$(vmctl status iso-smoke)" = running')
