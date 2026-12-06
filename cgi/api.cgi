@@ -297,6 +297,30 @@ case "${P[0]-}" in
   *) :;;
 esac
 
+# Binary peer downloads cannot use the JSON-oriented proxy below because shell
+# command substitution cannot preserve arbitrary bytes. Keep paired credentials
+# server-side, spool the remote archive, then return it unchanged to the browser.
+if [[ ${P[0]-} == cluster && ${P[1]-} == peers && -n ${P[2]-} && ${P[3]-} == stream && -z ${P[4]-} ]]; then
+  parse_pairs "${QUERY_STRING:-}"
+  proxy_path=$(param path)
+  [[ $method == POST && $proxy_path == /files/archive ]] || error_reply '403 Forbidden' 'Peer stream path is not allowed'
+  tmp=$(mktemp); err=$(mktemp)
+  trap 'rm -f -- "$tmp" "$err"' EXIT
+  set +e
+  peer_cmd proxy "${P[2]}" "$method" "$proxy_path" "${CONTENT_TYPE:-}" >"$tmp" 2>"$err"
+  rc=$?
+  set -e
+  if ((rc != 0)); then
+    msg=$(cat "$err")
+    error_reply '502 Bad Gateway' "${msg:-Peer archive download failed}"
+  fi
+  printf 'Status: 200 OK\r\nContent-Type: application/zip\r\nContent-Disposition: attachment; filename="vmapi-files.zip"\r\nCache-Control: no-store\r\n\r\n'
+  cat "$tmp"
+  rm -f -- "$tmp" "$err"
+  trap - EXIT
+  exit 0
+fi
+
 # A local console session can manage a paired host through this same-origin
 # proxy. Its paired credential remains on the local host; the browser never receives
 # it and never needs the remote host's user login. The request body is streamed

@@ -46,7 +46,7 @@ unmount_remote(){
 }
 
 prepare_mount(){
-  local cid="$1" b="$2" config lower image refreshed root_rel rootfs dir upper work bundle_abs root_abs
+  local cid="$1" b="$2" config lower image refreshed root_rel rootfs dir upper work bundle_abs root_abs rewrite=false tmp
   valid_id "$cid"; [[ -n "$b" ]] || b=.
   bundle_abs=$(readlink -f "$b") || die "bundle not found: $b"
   config="$bundle_abs/config.json"; [[ -r "$config" ]] || die "OCI config missing: $config"
@@ -67,18 +67,41 @@ prepare_mount(){
   root_rel=$("$JQ" -r '.root.path // "rootfs"' "$config")
   if [[ "$root_rel" == /* ]]; then rootfs="$root_rel"; else rootfs="$bundle_abs/$root_rel"; fi
   root_abs=$(readlink -m "$rootfs")
-  case "$root_abs" in "$bundle_abs"/*) ;; *) die 'OCI rootfs escapes bundle';; esac
+  case "$root_abs" in
+    "$bundle_abs"/*) ;;
+    *)
+      # Docker overlay2 uses an absolute graph-driver root outside the OCI
+      # bundle. Never mount on that path: it is owned by Docker. Allocate
+      # a private root inside the bundle, then update only this task's spec.
+      [[ "$root_rel" == /* && -d "$root_abs" ]] || die 'OCI rootfs escapes bundle'
+      root_abs=$(readlink -m "$bundle_abs/litevmm-rootfs")
+      [[ "$root_abs" == "$bundle_abs/litevmm-rootfs" ]] || die 'Private OCI rootfs escapes bundle'
+      rewrite=true
+      install -d -m 0755 "$root_abs" || die 'Cannot create private OCI rootfs'
+      ;;
+  esac
   [[ -d "$root_abs" ]] || die "OCI rootfs directory missing: $root_abs"
 
   dir=$(state_dir "$cid"); upper="$dir/upper"; work="$dir/work"
-  install -d -m 0700 "$STATE_ROOT" "$dir" "$upper" "$work"
+  install -d -m 0700 "$STATE_ROOT" "$dir" "$upper" "$work" || die "Cannot allocate local writable layer"
   # A stopped Docker container must retain its writable layer. If a prior task
   # left our overlay mounted, remove only that mount before recreating the task.
   unmount_remote "$cid"
   printf '%s\n' "$root_abs" >"$dir/rootfs"
   printf '%s\n' "$lower" >"$dir/lowerdir"
   chmod 0600 "$dir/rootfs" "$dir/lowerdir"
-  "$MOUNT_BIN" -t overlay overlay -o "lowerdir=$lower,upperdir=$upper,workdir=$work" "$root_abs"
+  # NFS may be a lower layer, not an upper/work layer. Disable overlay
+  # features that require stable local file handles or redirect metadata.
+  if ! "$MOUNT_BIN" -t overlay overlay -o "lowerdir=$lower,upperdir=$upper,workdir=$work,index=off,nfs_export=off,metacopy=off,redirect_dir=nofollow" "$root_abs"; then
+    die "Cannot mount remote OCI rootfs"
+  fi
+  if $rewrite; then
+    tmp=$(mktemp "$bundle_abs/.litevmm-config.XXXXXX") || { "$UMOUNT_BIN" "$root_abs"; die "Cannot allocate OCI spec"; }
+    if ! "$JQ" --arg path "$root_abs" '.root.path=$path' "$config" >"$tmp" ||
+       ! chmod --reference="$config" "$tmp" || ! mv -f "$tmp" "$config"; then
+      rm -f "$tmp"; "$UMOUNT_BIN" "$root_abs"; die "Cannot update private OCI rootfs path"
+    fi
+  fi
   printf '%s\n' "$root_abs" >"$dir/active-rootfs"
   chmod 0600 "$dir/active-rootfs"
   return 0

@@ -46,6 +46,8 @@ grep -Fq 'rootfsctl prepare-peer remote/app:2' "$T/log"
 grep -Fq "lowerdir=$LOWER" "$T/log"
 grep -Fq "upperdir=$T/state/abc/upper" "$T/log"
 grep -Fq "workdir=$T/state/abc/work" "$T/log"
+grep -Fq "index=off" "$T/log"
+grep -Fq "redirect_dir=nofollow" "$T/log"
 grep -Fq "runc --root $T/runc create --bundle $T/bundle abc" "$T/log"
 [[ -f "$T/state/abc/rootfs" ]]
 
@@ -63,5 +65,25 @@ bash "$ROOT/bin/litevmm-runc" create --bundle "$T/local-bundle" local
 grep -Fq 'runc create' "$T/log"
 ! grep -Fq 'mount ' "$T/log" || { echo "negative assertion failed: tests/litevmm-runc-test.sh:64" >&2; exit 1; }
 ! grep -Fq 'rootfsctl ' "$T/log" || { echo "negative assertion failed: tests/litevmm-runc-test.sh:65" >&2; exit 1; }
+
+# Docker graph-driver root can be an absolute path outside the task bundle.
+# It must never be used as the overlay mount target.
+mkdir -p "$T/docker-merged" "$T/absolute-bundle"
+jq --arg p "$T/docker-merged" '.root.path=$p' "$T/bundle/config.json" >"$T/absolute-bundle/config.json"
+: >"$T/log"
+bash "$ROOT/bin/litevmm-runc" create --bundle "$T/absolute-bundle" absolute
+grep -Fq "$T/absolute-bundle/litevmm-rootfs" "$T/log"
+! grep -Eq "^mount .* $T/docker-merged$" "$T/log"
+jq -e --arg p "$T/absolute-bundle/litevmm-rootfs" '.root.path==$p' "$T/absolute-bundle/config.json"
+bash "$ROOT/bin/litevmm-runc" delete -f absolute
+grep -Fq "umount $T/absolute-bundle/litevmm-rootfs" "$T/log"
+
+# An unsuccessful overlay mount must never fall back to running the empty stub.
+printf '#!/bin/sh\nexit 1\n' >"$T/bin/mount-fail"; chmod +x "$T/bin/mount-fail"
+: >"$T/log"
+if VMAPI_MOUNT_BIN="$T/bin/mount-fail" bash "$ROOT/bin/litevmm-runc" create --bundle "$T/bundle" fail; then
+  echo 'Unexpected successful create after mount failure' >&2; exit 1
+fi
+! grep -q '^runc ' "$T/log"
 
 echo 'LiteVMM remote OCI runtime: PASS'

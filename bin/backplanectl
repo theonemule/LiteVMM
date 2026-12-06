@@ -406,6 +406,7 @@ server_cleanup(){
     rm -f -- "$RUN_ROOT/unfs3.exports"
   else
     [[ -r "$RUN_ROOT/exportd.pid" ]] && kill_pidfile "$RUN_ROOT/exportd.pid" || true
+    if [[ -x /usr/local/bin/docker-rootfsctl ]]; then /usr/local/bin/docker-rootfsctl suspend-exports || true; fi
     "$RPC_NFSD" 0 >/dev/null 2>&1 || true
     "$EXPORTFS" -u "$NFS_EXPORT_CLIENT:$BACKPLANE_ROOT" >/dev/null 2>&1 || true
   fi
@@ -453,6 +454,7 @@ server_daemon(){
       "$RPC_NFSD" 0 >/dev/null 2>&1 || true
       "$EXPORTFS" -u "$NFS_EXPORT_CLIENT:$BACKPLANE_ROOT" >/dev/null 2>&1 || true
       "$EXPORTFS" -i -o rw,sync,no_subtree_check,no_root_squash,insecure,crossmnt,fsid=0 "$NFS_EXPORT_CLIENT:$BACKPLANE_ROOT"
+      if [[ -x /usr/local/bin/docker-rootfsctl ]]; then /usr/local/bin/docker-rootfsctl resume-exports; fi
       "${export_daemon[@]}" </dev/null >>"$RUN_ROOT/exportd.log" 2>&1 & echo $! > "$RUN_ROOT/exportd.pid"
       "$RPC_NFSD" --host "$NFS_BIND" --port "$NFS_PORT" --no-udp --no-nfs-version 3 --no-nfs-version 4.0 --nfs-version 4.1 --nfs-version 4.2 "$NFS_THREADS"
       ;;

@@ -40,7 +40,7 @@ out=$(
 )
 
 body=$(printf '%s
-' "$out" | tr -d '' | sed '1,/^$/d')
+' "$out" | tr -d '\r' | sed '1,/^$/d')
 python3 - "$body" <<'PY'
 import json,sys
 x=json.loads(sys.argv[1])
@@ -55,7 +55,7 @@ docker_out=$(
 )
 
 docker_body=$(printf '%s
-' "$docker_out" | tr -d '' | sed '1,/^$/d')
+' "$docker_out" | tr -d '\r' | sed '1,/^$/d')
 python3 - "$docker_body" <<'PY'
 import json,sys
 x=json.loads(sys.argv[1])
@@ -63,3 +63,13 @@ assert isinstance(x,list) and x and x[0]["Name"] == "demo"
 PY
 
 echo 'runtime capability detection: PASS'
+
+# A backup-only conversion must not advertise or route leftover workload tools.
+sed -i 's/^VMAPI_PROFILE=.*/VMAPI_PROFILE=backup/' "$T/vmapi.conf"
+backup_api(){ VMAPI_CONFIG="$T/vmapi.conf" VMAPI_LIB="$ROOT/lib/common.sh" REQUEST_METHOD=GET PATH_INFO="$1" bash "$ROOT/cgi/api.cgi"; }
+backup_api /api/ | tr -d '\r' | sed '1,/^$/d' | jq -e '.profile=="backup" and (.capabilities|index("qemu-kvm")==null and index("docker")==null and index("backplane-client")==null)'
+for route in /api/vms /api/docker/containers /api/networks /api/replications; do
+  out=$(backup_api "$route")
+  grep -q 'Status: 404 Not Found' <<<"$out"
+done
+echo 'backup profile with residual workload binaries: PASS'

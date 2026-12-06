@@ -18,6 +18,9 @@ MOUNT_BIN=${VMAPI_MOUNT_BIN:-/bin/mount}
 UMOUNT_BIN=${VMAPI_UMOUNT_BIN:-/bin/umount}
 MOUNTPOINT_BIN=${VMAPI_MOUNTPOINT_BIN:-/bin/mountpoint}
 JQ=${VMAPI_JQ:-/usr/bin/jq}
+EXPORTFS=${VMAPI_EXPORTFS:-$(command -v exportfs 2>/dev/null || printf %s /usr/sbin/exportfs)}
+NFS_BACKEND=${VMAPI_BACKPLANE_NFS_BACKEND:-kernel}
+NFS_EXPORT_CLIENT=${VMAPI_BACKPLANE_NFS_EXPORT_CLIENT:-127.0.0.1}
 
 valid_ref(){ local v=${1:-}; [[ -n "$v" && "$v" != *[[:space:]]* && "$v" != /* && "$v" != *://* ]] || die "Invalid image reference: $v"; }
 valid_peer(){ [[ ${1:-} =~ ^[A-Fa-f0-9]{32}$ ]] || die 'Invalid peer node id'; }
@@ -82,6 +85,42 @@ containerd_ref(){
   done
 }
 
+# Crossmnt cannot implicitly export a stacked overlay lacking a stable
+# filesystem ID. Use an explicit, read-only loopback export with an ID
+# derived from the immutable image ID. Never expose it to other clients.
+register_export(){
+  local eid="$1" rootfs="$2" backend="$3" fsid
+  [[ "$backend" == overlay2 || "$backend" == containerd ]] || return 0
+  [[ "$NFS_BACKEND" == kernel && "$NFS_EXPORT_CLIENT" == 127.0.0.1 ]] ||
+    die 'Remote image exports require the native loopback NFS server'
+  valid_export "$eid"
+  fsid="${eid:0:8}-${eid:8:4}-${eid:12:4}-${eid:16:4}-${eid:20:12}"
+  need_cmd "$EXPORTFS"
+  "$EXPORTFS" -i -o "ro,sync,no_subtree_check,no_root_squash,insecure,fsid=$fsid" "127.0.0.1:$rootfs"
+}
+unregister_export(){
+  local rootfs="$1"
+  [[ "$NFS_BACKEND" == kernel && -x "$EXPORTFS" ]] || return 0
+  "$EXPORTFS" -u "127.0.0.1:$rootfs" >/dev/null 2>&1 || true
+}
+refresh_exports(){
+  local action="$1" dir eid backend
+  shopt -s nullglob
+  for dir in "$EXPORT_ROOT"/*; do
+    [[ -d "$dir" && -r "$dir/backend" ]] || continue
+    eid=$(basename "$dir"); valid_export "$eid"
+    backend=$(cat "$dir/backend")
+    [[ "$backend" == overlay2 || "$backend" == containerd ]] || continue
+    if [[ "$action" == resume ]]; then
+      mounted "$dir/rootfs" || continue
+      register_export "$eid" "$dir/rootfs" "$backend"
+    else
+      unregister_export "$dir/rootfs"
+    fi
+  done
+  shopt -u nullglob
+}
+
 write_meta(){
   local dir="$1" image="$2" id="$3" backend="$4" inspect="$5" tmp
   tmp=$(mktemp "$dir/.image.XXXXXX")
@@ -102,24 +141,42 @@ expose(){
   [[ -r "$dir/image.id" ]] && old=$(cat "$dir/image.id")
   if mounted "$rootfs" && [[ "$old" == "$id" ]]; then
     backend=$(cat "$dir/backend" 2>/dev/null || printf unknown)
+    register_export "$eid" "$rootfs" "$backend"
     write_meta "$dir" "$image" "$id" "$backend" "$inspect"
     printf '{"image":"%s","image_id":"%s","export_id":"%s","backend":"%s","reused":true}\n' "$(json_escape "$image")" "$(json_escape "$id")" "$eid" "$backend"
     return
   fi
-  mounted "$rootfs" && "$UMOUNT_BIN" "$rootfs"
+  if mounted "$rootfs"; then unregister_export "$rootfs"; "$UMOUNT_BIN" "$rootfs"; fi
   graph=$(printf '%s' "$inspect" | "$JQ" -r '.[0].GraphDriver.Name // empty')
   upper=$(printf '%s' "$inspect" | "$JQ" -r '.[0].GraphDriver.Data.UpperDir // empty')
   lowers=$(printf '%s' "$inspect" | "$JQ" -r '.[0].GraphDriver.Data.LowerDir // empty')
   if [[ "$graph" == overlay2 && -n "$upper" && -d "$upper" ]]; then
-    chain="$upper"; [[ -z "$lowers" ]] || chain="$chain:$lowers"
-    "$MOUNT_BIN" -t overlay overlay -o "ro,lowerdir=$chain" "$rootfs"; backend=overlay2
+    if [[ -z "$lowers" ]]; then
+      # A read-only overlay with no upperdir requires two or more lowers.
+      # A single immutable layer needs only a read-only bind, not overlayfs.
+      "$MOUNT_BIN" --bind "$upper" "$rootfs"
+      if ! "$MOUNT_BIN" -o remount,bind,ro "$rootfs"; then
+        "$UMOUNT_BIN" "$rootfs"; die 'Could not make the image export read-only'
+      fi
+      backend=overlay2-bind
+    else
+      chain="$upper:$lowers"
+      "$MOUNT_BIN" -t overlay overlay -o "ro,lowerdir=$chain,nfs_export=on,index=on,redirect_dir=nofollow,metacopy=off" "$rootfs"; backend=overlay2
+    fi
   elif ref=$(containerd_ref "$inspect" "$image") && [[ -n "$ref" ]]; then
     "$CTR_BIN" --address "$CONTAINERD_ADDRESS" --namespace "$CONTAINERD_NAMESPACE" images mount "$ref" "$rootfs" >/dev/null
     backend=containerd
   else
     die "Cannot expose $image zero-copy: neither overlay2 layer paths nor Docker's containerd image mount are available"
   fi
-  "$MOUNT_BIN" -o remount,ro "$rootfs" >/dev/null 2>&1 || true
+  # Native overlay was mounted read-only from the start; newer kernels
+  # reject reconfigure of that mount. Only containerd needs a remount.
+  if [[ "$backend" == containerd ]]; then
+    if ! "$MOUNT_BIN" -o remount,ro "$rootfs"; then
+      "$UMOUNT_BIN" "$rootfs"; die 'Could not make the image export read-only'
+    fi
+  fi
+  if ! register_export "$eid" "$rootfs" "$backend"; then "$UMOUNT_BIN" "$rootfs"; die "Could not register read-only NFS image export"; fi
   write_meta "$dir" "$image" "$id" "$backend" "$inspect"
   printf '{"image":"%s","image_id":"%s","export_id":"%s","backend":"%s","reused":false}\n' "$(json_escape "$image")" "$(json_escape "$id")" "$eid" "$backend"
 }
@@ -190,7 +247,8 @@ gc_exports(){
     [[ -d "$dir" && -r "$dir/image.id" ]] || continue
     id=$(cat "$dir/image.id")
     if ! "$DOCKER_BIN" image inspect "$id" >/dev/null 2>&1; then
-      mounted "$dir/rootfs" && "$UMOUNT_BIN" "$dir/rootfs" >/dev/null 2>&1 || true
+      unregister_export "$dir/rootfs"
+      if mounted "$dir/rootfs"; then "$UMOUNT_BIN" "$dir/rootfs" || continue; fi
       rm -rf -- "$dir"
       removed=$((removed+1))
     fi
@@ -203,7 +261,8 @@ unexpose(){
   local eid="$1" dir
   valid_export "$eid"; dir="$EXPORT_ROOT/$eid"
   [[ -d "$dir" ]] || { printf '{"removed":false}\n'; return; }
-  mounted "$dir/rootfs" && "$UMOUNT_BIN" "$dir/rootfs"
+  unregister_export "$dir/rootfs"
+  if mounted "$dir/rootfs"; then "$UMOUNT_BIN" "$dir/rootfs"; fi
   rm -rf "$dir"; printf '{"removed":true,"export_id":"%s"}\n' "$eid"
 }
 
@@ -213,6 +272,8 @@ case ${1:-help} in
   prepare-peer) shift; prepare "${1:?image required}" true;;
   cleanup-container) shift; cleanup_container "${1:?container id required}";;
   gc-exports) gc_exports;;
+  resume-exports) refresh_exports resume;;
+  suspend-exports) refresh_exports suspend;;
   unexpose) shift; unexpose "${1:?export id required}";;
   help|-h|--help) echo 'Usage: docker-rootfsctl expose IMAGE | prepare IMAGE | prepare-peer IMAGE | cleanup-container ID | gc-exports | unexpose EXPORT_ID';;
   *) die "Unknown docker-rootfsctl command: ${1:-}";;
