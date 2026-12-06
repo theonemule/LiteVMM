@@ -1,0 +1,108 @@
+name: Publish explicitly approved LiteVMM 0.13.0
+on:
+  push:
+    branches: [release-publish/0.13.0]
+permissions:
+  contents: write
+  actions: read
+  issues: write
+concurrency:
+  group: litevmm-release-0.13.0
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: theonemule/LiteVMM
+      RUN_ID: "47650450635"
+      RELEASE_SHA: "88336255d4ad31648fc7fcdc467a7908bb55c65a"
+      FIREWALL_SHA: "77439dd635a695c19a894114e3378fcfd3c19794"
+      ISO_SHA256: "20d9e66f58077336fd6a4f7f4d1079df19c3335ddfc8a17e9d7bd3884c9741b1"
+    steps:
+      - name: Require the exact integrated main qualification run
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          test "$GITHUB_REPOSITORY" = "$GH_REPO"
+          test "$GITHUB_REF" = refs/heads/release-publish/0.13.0
+          for n in $(seq 1 150); do
+            gh api "repos/$GH_REPO/actions/runs/$RUN_ID" >run.json
+            jq -e --arg sha "$RELEASE_SHA" '.head_sha==$sha and .head_branch=="main" and .event=="push"' run.json >/dev/null
+            if [[ $(jq -r .status run.json) == completed ]]; then break; fi
+            sleep 10
+          done
+          jq -e '.status=="completed" and .conclusion=="success"' run.json >/dev/null
+          gh api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs" --jq '.jobs' >jobs.json
+          jq -e 'length==1 and all(.[]; .conclusion=="success" and (.steps|all(.[]; .conclusion=="success")))' jobs.json >/dev/null
+          test "$(gh api "repos/$GH_REPO/branches/main" --jq .commit.sha)" = "$RELEASE_SHA"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+          persist-credentials: false
+      - name: Validate actual CI artifacts and pin release bytes
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          test "$(cat VERSION)" = 0.13.0
+          gh run download "$RUN_ID" -n litevmm-nested-evidence -D qualification-evidence
+          gh run download "$RUN_ID" -n litevmm-monthly-storage-build -D storage-build
+          (cd qualification-evidence; sha256sum -c SHA256SUMS)
+          (cd storage-build; sha256sum -c SHA256SUMS)
+          test "$(cat qualification-evidence/litevmm-revision)" = "$RELEASE_SHA"
+          test "$(cat qualification-evidence/firewall-revision)" = "$FIREWALL_SHA"
+          test "$(cat qualification-evidence/firewall-artifact-kind)" = official-artifact
+          test "$(cat qualification-evidence/firewall-provenance)" = https://github.com/theonemule/LITEFW2/releases/tag/v2.2.27
+          test "$(wc -l <qualification-evidence/gates)" -eq 2
+          for n in 1 2; do
+            grep -Fxq "cycle-$n PASS" qualification-evidence/gates
+            grep -Fxq CYCLE_PASS "qualification-evidence/cycle-$n.log"
+            grep -Fxq 'NETWORK_11_OF_11_PASS cycle' "qualification-evidence/cycle-$n.log"
+            grep -Fq "$ISO_SHA256" "qualification-evidence/cycle-$n.log"
+            if grep -Eq '(^FAIL |^SKIP)' "qualification-evidence/cycle-$n.log"; then exit 1; fi
+          done
+          cmp qualification-evidence/original-running-vms qualification-evidence/final-running-vms
+          for n in 2 3 4 5 6 7 8 9 10 11; do
+            test "$(gh issue view "$n" --json state --jq .state)" = CLOSED
+          done
+          mkdir release-assets
+          git archive --format=tar --prefix=litevmm-0.13.0/ "$RELEASE_SHA" | gzip -n -9 >release-assets/litevmm-0.13.0-source.tar.gz
+          cp storage-build/litevmm-storage-docker-x86_64.tar.gz release-assets/
+          printf '%s\n' "$RELEASE_SHA" >release-assets/SOURCE_REVISION
+          printf '%s\n' "$(git rev-parse HEAD^{tree})" >release-assets/SOURCE_TREE
+          {
+            printf 'LiteVMM revision: %s\nOfficial LiteFW revision: %s\nISO SHA256: %s\n' "$RELEASE_SHA" "$FIREWALL_SHA" "$ISO_SHA256"
+            printf 'CI: https://github.com/theonemule/LiteVMM/actions/runs/%s\n' "$RUN_ID"
+            printf 'Two clean native nested cycles; 22/22 network assertions; no required skips.\n'
+            printf 'Independent official-image LAN UI/API test passed (issue #7).\n'
+            cat qualification-evidence/gates
+          } >release-assets/QUALIFICATION.txt
+          (cd release-assets; sha256sum litevmm-0.13.0-source.tar.gz litevmm-storage-docker-x86_64.tar.gz SOURCE_REVISION SOURCE_TREE QUALIFICATION.txt >SHA256SUMS; sha256sum -c SHA256SUMS)
+      - name: Publish validated version and finish issue gates
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          test "$(gh api "repos/$GH_REPO/branches/main" --jq .commit.sha)" = "$RELEASE_SHA"
+          # Refuse to overwrite an existing tag or release.
+          if gh api "repos/$GH_REPO/git/ref/tags/v0.13.0" >/dev/null 2>&1; then echo 'Tag exists; refusing replacement'; exit 1; fi
+          if gh release view v0.13.0 >/dev/null 2>&1; then echo 'Release exists; refusing replacement'; exit 1; fi
+          gh issue comment 12 --body "Integrated main qualification passed on the official LiteFW 2.2.27 ISO: CI $RUN_ID, exact source $RELEASE_SHA, two clean native KVM cycles, 22/22 assertions, complete cleanup, artifact checksums and no required skips."
+          gh issue close 12 --reason completed
+          cat >notes.md <<'NOTES'
+          LiteVMM 0.13.0: native nested KVM, peer administration/storage and replication, backup-only API boundary, remote OCI rootfs and local writable layers, TLS/WSS, and mandatory CI163 qualification.
+
+          Qualified on x86-64 Alpine/Linux/KVM with the official LiteFW 2.2.27 ISO. Two clean unattended integrated-main cycles, 22/22 real network assertions, authenticated storage image, and independent appliance LAN UI/API checks passed. See QUALIFICATION.txt and the linked CI logs.
+
+          Scope: trusted single-administrator deployments. Physical-node HA/automatic fencing, interactive browser VNC, other architectures/storage drivers and performance SLA are not qualified. Apply current supported distribution security patches. Back up and prove restoration before upgrading, stage first, and follow README and docs/PRODUCTION_QUALIFICATION.md for upgrade/rollback. No production deployment is performed.
+          NOTES
+          gh release create v0.13.0 --target "$RELEASE_SHA" --title 'LiteVMM 0.13.0' --notes-file notes.md release-assets/*
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/v0.13.0" --jq .object.sha)" = "$RELEASE_SHA"
+          gh release view v0.13.0 --json url,isDraft,isPrerelease,assets >published.json
+          jq -e '.isDraft==false and .isPrerelease==false and (.assets|length==6)' published.json
+          gh issue comment 13 --body "Explicitly approved v0.13.0 published from integrated main $RELEASE_SHA after all gates passed. Release source/storage artifacts, checksums, provenance and limitations verified. https://github.com/theonemule/LiteVMM/releases/tag/v0.13.0"
+          gh issue close 13 --reason completed
+          for n in $(seq 2 13); do test "$(gh issue view "$n" --json state --jq .state)" = CLOSED; done
+          gh issue comment 1 --body "All twelve engineering issues completed; integrated official-appliance CI $RUN_ID passed and v0.13.0 published. Scope and residual limitations documented. No production deployment or physical-host HA claim."
+          gh issue close 1 --reason completed
