@@ -89,6 +89,15 @@ enable_alpine_community() {
 }
 
 install_packages() {
+  if [[ ${VMAPI_INSTALL_OFFLINE:-0} == 1 ]]; then
+    [[ $PLATFORM == alpine && $PROFILE == virtualization ]] || die 'Offline media supports Alpine virtualization profile only'
+    local pkg
+    for pkg in bash coreutils findutils gawk grep sed shadow util-linux iproute2 iputils curl openssl ca-certificates sudo tar gzip zip jq fcgiwrap spawn-fcgi lighttpd lighttpd-openrc lighttpd-mod_auth apache2-utils openssh-client-default iptables nftables socat kmod tcpdump qemu-img qemu-system-x86_64 ovmf novnc ttyd xorriso nfs-utils certbot; do
+      apk info -e "$pkg" >/dev/null || die "Offline installation missing package: $pkg"
+    done
+    update-ca-certificates
+    return
+  fi
   case $PLATFORM in
     alpine)
       enable_alpine_community
@@ -126,7 +135,11 @@ install_websocat() {
     aarch64|arm64) arch=aarch64; sha=711a69576a2ff473fb01a90ffafb571c2ed019e55479d7ae71b12c2eadeb7011 ;;
     *) die "Unsupported CPU for bundled websocat: $(uname -m)" ;;
   esac
-  if [[ -x /usr/local/bin/websocat && -r $marker && $(cat "$marker") == "$WEBSOCAT_VERSION" ]]; then return; fi
+  if [[ -x /usr/local/bin/websocat && -r $marker && $(cat "$marker") == "$WEBSOCAT_VERSION" ]]; then
+    printf '%s  %s\n' "$sha" "/usr/local/bin/websocat" | sha256sum -c -
+    return
+  fi
+  [[ ${VMAPI_INSTALL_OFFLINE:-0} != 1 ]] || die 'Offline media missing verified websocat binary'
   asset="websocat.${arch}-unknown-linux-musl"
   work=$(mktemp -d); trap 'rm -rf -- "$work"' RETURN
   binary="$work/$asset"
@@ -147,7 +160,11 @@ install_wsvpn() {
     aarch64|arm64) arch=arm64; sha=552f110e568e1afa95d3e969dfa089b5ed6d581df8ddd1cf98f595d88515dea4 ;;
     *) die "Unsupported CPU for bundled WSVPN: $(uname -m)" ;;
   esac
-  if [[ -x /usr/local/bin/wsvpn && -r $marker && $(cat "$marker") == "$WSVPN_VERSION" ]]; then return; fi
+  if [[ -x /usr/local/bin/wsvpn && -r $marker && $(cat "$marker") == "$WSVPN_VERSION" ]]; then
+    printf '%s  %s\n' "$sha" "/usr/local/bin/wsvpn" | sha256sum -c -
+    return
+  fi
+  [[ ${VMAPI_INSTALL_OFFLINE:-0} != 1 ]] || die 'Offline media missing verified wsvpn binary'
   asset="wsvpn-linux-$arch"
   work=$(mktemp -d); trap 'rm -rf -- "$work"' RETURN
   binary="$work/$asset"

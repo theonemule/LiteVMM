@@ -1,0 +1,51 @@
+#!/bin/sh
+set -eu
+die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || die 'Run from local root console.'
+[ ! -e /etc/litevmm-installed ] || die 'Already installed; boot installation media to reinstall.'
+case "$(awk '$2=="/"{print $3;exit}' /proc/mounts)" in ext2|ext3|ext4|xfs|btrfs|zfs) die 'Not a live installation system.';; esac
+grep -q '^/media/.*/apks' /etc/apk/repositories || die 'Offline ISO package repository not found.'
+printf '\nLiteVMM %s - native x86-64 installation\n' "$(cat /opt/litevmm/VERSION)"
+lsblk -d -p -o NAME,SIZE,MODEL,TYPE
+printf 'Target disk (full /dev/ path, or cancel): '
+read -r disk
+case "$disk" in /dev/sd[a-z]*|/dev/vd[a-z]*|/dev/nvme[0-9]*n[0-9]*|/dev/mmcblk[0-9]*) ;; *) die 'Invalid or cancelled disk selection.';; esac
+[ -b "$disk" ] && [ "$(lsblk -dn -o TYPE "$disk")" = disk ] || die 'Select a whole physical disk.'
+# Reject live USB, mounted target partitions, and active swap.
+if lsblk -nr -o MOUNTPOINT "$disk" | grep -q '[^[:space:]]'; then die 'Selected disk is mounted or in use.'; fi
+lsblk -nrpo NAME "$disk" | while read -r dev; do
+  if grep -Fq "$dev " /proc/swaps; then exit 1; fi
+done || die 'Selected disk contains active swap.'
+printf 'All data on %s will be destroyed. Type ERASE to confirm: ' "$disk"
+read -r confirm
+[ "$confirm" = ERASE ] || die 'Cancelled; disk unchanged.'
+printf 'Hostname [litevmm]: '
+read -r host
+host=${host:-litevmm}
+case "$host" in *[!a-zA-Z0-9-]*|-*|*-) die 'Invalid hostname';; esac
+printf '%s\n' "$host" > /etc/hostname
+hostname "$host"
+printf 'Local root password (for console recovery):\n'
+passwd root || die 'Password setup failed.'
+printf 'Management interfaces:\n'
+ls /sys/class/net
+printf 'Management NIC for DHCP (blank = offline/no network): '
+read -r nic
+case "$nic" in '') ;; *[!a-zA-Z0-9_.-]*|lo) die 'Invalid NIC';; *) [ -d "/sys/class/net/$nic" ] || die 'Unknown NIC';; esac
+printf 'auto lo\niface lo inet loopback\n' > /etc/network/interfaces
+[ -z "$nic" ] || printf '\nauto %s\niface %s inet dhcp\n' "$nic" "$nic" >> /etc/network/interfaces
+printf 'Web administrator username [admin]: '
+read -r user
+user=${user:-admin}
+case "$user" in *[!a-zA-Z0-9_.-]*) die 'Invalid username';; esac
+install -d -m 755 /etc/lighttpd
+umask 077
+htpasswd -c /etc/lighttpd/vmapi.htpasswd "$user" || die 'Web credentials setup failed.'
+test -s /etc/lighttpd/vmapi.htpasswd || die 'Missing web credentials.'
+# Ensure the boot configuration and application payload are persisted via lbu.
+printf 'pending\n' > /etc/litevmm-installed
+trap 'rm -f /etc/litevmm-installed' EXIT HUP INT TERM
+printf 'Installing LiteVMM onto %s.\n' "$disk"
+setup-disk -m sys -s 0 "$disk" || die 'Disk installation failed.'
+lsblk -nr -o TYPE "$disk" | grep -qx part || die 'No partitions created.'
+printf 'SUCCESS: LiteVMM installed to %s. Remove installation media and reboot.\n' "$disk"
