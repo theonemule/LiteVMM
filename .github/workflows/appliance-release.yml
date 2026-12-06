@@ -5,6 +5,7 @@ on:
     paths:
       - 'iso/**'
       - 'tools/build-appliance-iso.sh'
+      - 'tools/test-appliance-iso.sh'
       - 'tests/appliance-install.py'
       - '.github/workflows/appliance-release.yml'
       - 'install.sh'
@@ -26,7 +27,7 @@ jobs:
       - run: |
           test "$RUNNER_ENVIRONMENT" = self-hosted
           docker info >/dev/null
-          bash -n install.sh
+          bash -n install.sh tools/test-appliance-iso.sh
           for script in iso/setup-litevmm iso/*.sh iso/*.start tools/build-appliance-iso.sh; do sh -n "$script"; done
           python3 -m py_compile tests/appliance-install.py
           bash tests/syntax-test.sh
@@ -59,8 +60,7 @@ jobs:
       - run: |
           test "$RUNNER_ENVIRONMENT" = self-hosted
           (cd dist && sha256sum -c SHA256SUMS)
-          python3 -c 'import pexpect'
-          python3 tests/appliance-install.py "dist/litevmm-$(cat VERSION)-x86_64.iso"
+          bash tools/test-appliance-iso.sh "dist/litevmm-$(cat VERSION)-x86_64.iso"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

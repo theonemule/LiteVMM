@@ -17,6 +17,6 @@ the console to an untrusted network. Inspect /var/log/litevmm-firstboot.log if
 initialization fails.
 
 GitHub Actions builds and checksums the actual ISO on ci163-litevmm and verifies installation
-and native KVM guest lifecycle on a physical self-hosted KVM runner before
+and native KVM guest lifecycle on a physical self-hosted KVM runner (isolated QA container with only the hardware KVM device passed through) before
 publication. The optional remote storage companion is distributed separately:
 `docker pull ghcr.io/theonemule/litevmm-storage:1.0.0`.
