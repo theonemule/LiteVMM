@@ -14,10 +14,10 @@ cleanup(){ docker image rm "$tag" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 docker build --tag "$tag" - <<'DOCKER'
 FROM ubuntu:24.04
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils python3 python3-pexpect ovmf ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils python3 python3-pexpect ovmf ca-certificates xorriso mtools && rm -rf /var/lib/apt/lists/*
 DOCKER
 docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
   --device /dev/kvm --group-add "$(stat -c %g /dev/kvm)" --user "$(id -u):$(id -g)" \
   --mount "type=bind,src=$root,dst=/src,readonly" \
   --mount "type=bind,src=$root/dist/appliance-test,dst=/src/dist/appliance-test" \
-  --workdir /src "$tag" python3 tests/appliance-install.py "/src/${iso#"$root"/}"
+  --workdir /src "$tag" bash -ec 'python3 tests/verify-iso-uefi.py "$1"; python3 tests/appliance-install.py "$1" bios; python3 tests/appliance-install.py "$1" uefi-usb' -- "/src/${iso#"$root"/}"
