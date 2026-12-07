@@ -5,8 +5,8 @@ import pexpect
 
 iso = str(pathlib.Path(sys.argv[1]).resolve())
 mode = sys.argv[2]
-assert mode in ('bios', 'uefi-usb')
-uefi = mode == 'uefi-usb'
+assert mode in ('bios', 'uefi-usb', 'uefi-fat32')
+uefi = mode != 'bios'
 assert pathlib.Path(iso).is_file()
 assert os.access('/dev/kvm', os.R_OK | os.W_OK), 'Physical KVM runner required'
 password = secrets.token_hex(20)
@@ -24,7 +24,7 @@ def run(q, command, timeout=120):
 def launch(disk, media, log):
     args = ['-enable-kvm','-cpu','host','-machine','q35','-m','4096','-smp','2',
             '-display','none','-monitor','none','-serial','stdio','-no-reboot',
-            '-nic','none']
+            '-nic','none','-qmp',f'unix:{disk.parent}/qmp.sock,server=on,wait=off']
     if uefi:
         # Start with fresh NVRAM on both boots: prove the removable-media path
         # works without a saved boot entry, including the installed disk.
@@ -62,19 +62,43 @@ with tempfile.TemporaryDirectory(prefix='litevmm-iso-') as tmp:
     with (out/'install.log').open('w',buffering=1) as log:
         q=launch(disk, True, log)
         try:
-            q.expect(r'login:\s*',timeout=600)
-            q.sendline('root')
-            q.expect(prompt,timeout=120)
+            q.expect('Boot mode: '+('UEFI' if uefi else 'BIOS'),timeout=600)
+            q.expect('Press Enter to begin installation',timeout=120)
+            # Exercise the actual VGA keyboard console. It must claim the installer
+            # lock while the serial console remains a separate usable terminal.
+            import json, socket
+            with socket.socket(socket.AF_UNIX) as mon:
+                mon.connect(str(disk.parent/'qmp.sock'))
+                stream=mon.makefile('rwb')
+                json.loads(stream.readline())
+                def qmp(name, args=None):
+                    request={'execute':name}
+                    if args is not None: request['arguments']=args
+                    stream.write((json.dumps(request)+'\n').encode()); stream.flush()
+                    while True:
+                        reply=json.loads(stream.readline())
+                        if 'event' in reply: continue
+                        assert 'return' in reply, reply
+                        return reply['return']
+                qmp('qmp_capabilities')
+                def key(k):
+                    qmp('send-key',{'keys':[{'type':'qcode','data':k}],'hold-time':50})
+                    time.sleep(.15)
+                time.sleep(2)
+                key('ret')
+                time.sleep(1)
+                q.sendline('')
+                q.expect('Installation is active on another console',timeout=30)
+                q.expect('Press Enter to begin installation')
+                for k in ['c','a','n','c','e','l','ret']: key(k)
+                time.sleep(1)
+            print('PASS: VGA keyboard launched installer, serial lock respected, VGA cancellation accepted')
             if uefi:
-                run(q,'test -d /sys/firmware/efi && test -b /dev/sda && readlink -f /sys/block/sda/device | grep -q /usb')
-                # Installer must refuse to erase the mounted installation stick.
-                q.sendline('setup-litevmm')
+                q.sendline('')
                 q.expect('Target disk',timeout=120); q.sendline('/dev/sda')
                 q.expect('Selected disk is mounted or in use',timeout=30)
-                q.expect(prompt)
-            else:
-                run(q,'test ! -d /sys/firmware/efi')
-            q.sendline('setup-litevmm')
+                q.expect('Press Enter to begin installation')
+            q.sendline('')
             q.expect('Target disk',timeout=120); q.sendline('/dev/vda')
             q.expect('Type ERASE to confirm:'); q.sendline('ERASE')
             q.expect('Hostname'); q.sendline('iso-qual')
@@ -96,8 +120,8 @@ with tempfile.TemporaryDirectory(prefix='litevmm-iso-') as tmp:
                 q.sendline('y')
                 if q.expect(['SUCCESS: LiteVMM installed to /dev/vda','ERROR: Disk installation failed.'],timeout=900):
                     raise RuntimeError('Installer reported disk installation failure')
-            q.expect(prompt)
-            q.sendline('poweroff')
+            q.expect('press Enter to shut down',timeout=30)
+            q.sendline('')
             q.expect(pexpect.EOF,timeout=120)
         finally:
             q.close(force=True)
@@ -106,8 +130,13 @@ with tempfile.TemporaryDirectory(prefix='litevmm-iso-') as tmp:
         try:
             q.expect(r'login:\s*',timeout=600); q.sendline('root')
             q.expect(r'(?i)password:',timeout=60)
+            q.sendline('')
+            q.expect(r'Login incorrect',timeout=30)
+            q.expect(r'login:\s*',timeout=60); q.sendline('root')
+            q.expect(r'(?i)password:',timeout=60)
             q.logfile_read=None; q.sendline(password); q.expect(prompt,timeout=60); q.logfile_read=log
             run(q,'for i in $(seq 1 120); do [ "$(cat /etc/litevmm-installed)" = complete ] && break; sleep 5; done; cat /var/log/litevmm-firstboot.log; test "$(cat /etc/litevmm-installed)" = complete',timeout=660)
+            run(q, 'test -s /etc/inittab && ! grep -q litevmm-console /etc/inittab')
             if uefi:
                 run(q,'test -d /sys/firmware/efi && test ! -b /dev/sda && ! grep -q "^disable_trigger=1" /etc/update-grub.conf 2>/dev/null && test -s /boot/grub/grub.cfg && find /boot -iname bootx64.efi | grep -q .')
             else:
