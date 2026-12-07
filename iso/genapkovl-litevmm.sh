@@ -9,6 +9,11 @@ for path in VERSION install.sh bin lib cgi www etc openrc systemd lighttpd nginx
   [ ! -e "$src/$path" ] || cp -R "$src/$path" "$tmp/opt/litevmm/"
 done
 install -m 755 "$src/iso/setup-litevmm" "$tmp/usr/local/sbin/setup-litevmm"
+install -m 755 "$src/iso/installer-console.sh" "$tmp/usr/local/sbin/litevmm-console"
+install -m 644 "$src/iso/installed-inittab" "$tmp/usr/local/share/litevmm/installed-inittab"
+sed -e 's|tty1::respawn:/sbin/getty 38400 tty1|tty1::respawn:/sbin/getty -n -l /usr/local/sbin/litevmm-console 38400 tty1|' \
+    -e 's|ttyS0::respawn:/sbin/getty -L 115200 ttyS0 vt100|ttyS0::respawn:/sbin/getty -n -l /usr/local/sbin/litevmm-console -L 115200 ttyS0 vt100|' \
+    "$src/iso/installed-inittab" > "$tmp/etc/inittab"
 install -m 755 "$src/iso/firstboot.sh" "$tmp/usr/local/sbin/litevmm-firstboot"
 install -m 755 "$src/iso/firstboot.start" "$tmp/etc/local.d/litevmm.start"
 for tool in websocat wsvpn; do
@@ -21,7 +26,7 @@ cat > "$tmp/etc/network/interfaces" <<'NET'
 auto lo
 iface lo inet loopback
 NET
-printf 'LiteVMM installation media. Log in locally as root and run setup-litevmm.\n' > "$tmp/etc/motd"
+printf 'LiteVMM installation media. Press Enter at the local installation console; no login required.\n' > "$tmp/etc/motd"
 ln -s /etc/init.d/networking "$tmp/etc/runlevels/boot/networking"
 ln -s /etc/init.d/local "$tmp/etc/runlevels/default/local"
 ln -s /etc/init.d/acpid "$tmp/etc/runlevels/default/acpid"

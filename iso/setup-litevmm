@@ -27,6 +27,7 @@ printf '%s\n' "$host" > /etc/hostname
 hostname "$host"
 printf 'Local root password (for console recovery):\n'
 passwd root || die 'Password setup failed.'
+awk -F: '$1=="root" && $2!="" && $2 !~ /^[!*]/ {ok=1} END {exit !ok}' /etc/shadow || die 'A nonempty root password is required.'
 printf 'Management interfaces:\n'
 ls /sys/class/net
 printf 'Management NIC for DHCP (blank = offline/no network): '
@@ -48,8 +49,13 @@ printf 'pending\n' > /etc/litevmm-installed
 # root exists. Suppress that trigger only in RAM, not in the installed OS.
 # The target's normal GRUB trigger must still build its disk configuration.
 live_grub_config=
+live_inittab=
 cleanup_install() {
   rm -f /etc/litevmm-installed
+  if [ -n "$live_inittab" ]; then
+    cp "$live_inittab" /etc/inittab
+    rm -f "$live_inittab"
+  fi
   if [ -n "$live_grub_config" ]; then
     rm -f /etc/update-grub.conf
     lbu exclude -r /etc/update-grub.conf >/dev/null 2>&1 || :
@@ -57,6 +63,11 @@ cleanup_install() {
 }
 trap cleanup_install EXIT
 trap 'exit 1' HUP INT TERM
+# Never copy the unauthenticated live-console entry into the installed system.
+live_inittab=$(mktemp)
+cp /etc/inittab "$live_inittab"
+install -m 644 /usr/local/share/litevmm/installed-inittab /etc/inittab
+! grep -q litevmm-console /etc/inittab || die 'Invalid installed console configuration.'
 if [ -d /sys/firmware/efi ]; then
   [ ! -e /etc/update-grub.conf ] || die 'Unexpected live GRUB configuration'
   live_grub_config=1
