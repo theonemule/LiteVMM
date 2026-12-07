@@ -5,7 +5,6 @@ on:
     paths:
       - 'iso/**'
       - 'tools/build-appliance-iso.sh'
-      - 'tools/build-fat32-usb.sh'
       - 'tools/test-appliance-iso.sh'
       - 'tests/appliance-install.py'
       - 'tests/verify-iso-uefi.py'
@@ -30,7 +29,7 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = self-hosted
           docker info >/dev/null
           bash -n install.sh tools/test-appliance-iso.sh
-          for script in iso/setup-litevmm iso/*.sh iso/*.start tools/build-appliance-iso.sh tools/build-fat32-usb.sh; do sh -n "$script"; done
+          for script in iso/setup-litevmm iso/*.sh iso/*.start tools/build-appliance-iso.sh; do sh -n "$script"; done
           python3 -m py_compile tests/appliance-install.py tests/verify-iso-uefi.py iso/patch-mkimage-uefi.py
           bash tests/syntax-test.sh
       - run: |
@@ -38,16 +37,12 @@ jobs:
           mapfile -t images < <(find dist -maxdepth 1 -type f -name '*litevmm*.iso')
           test "${#images[@]}" = 1
           mv "${images[0]}" "dist/litevmm-$(cat VERSION)-x86_64.iso"
-          sh tools/build-fat32-usb.sh "dist/litevmm-$(cat VERSION)-x86_64.iso" dist
-          (cd dist && sha256sum *.iso *.img *.zip > SHA256SUMS)
+          (cd dist && sha256sum *.iso > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
           name: litevmm-appliance-iso
           path: |
             dist/*.iso
-            dist/*.img
-            dist/*.zip
-            dist/USB-SHA256SUMS
             dist/SHA256SUMS
           if-no-files-found: error
           compression-level: 0
@@ -66,7 +61,7 @@ jobs:
       - run: |
           test "$RUNNER_ENVIRONMENT" = self-hosted
           (cd dist && sha256sum -c SHA256SUMS)
-          bash tools/test-appliance-iso.sh "dist/litevmm-$(cat VERSION)-x86_64.iso" "dist/litevmm-$(cat VERSION)-uefi-usb.img"
+          bash tools/test-appliance-iso.sh "dist/litevmm-$(cat VERSION)-x86_64.iso"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -94,4 +89,4 @@ jobs:
           (cd dist && sha256sum -c SHA256SUMS)
           v="$(cat VERSION)"
           gh release view "v$v" >/dev/null 2>&1 && { echo 'Release already exists; refusing to replace it'; exit 1; }
-          gh release create "v$v" --target "$GITHUB_SHA" --title "LiteVMM $v native hypervisor" --notes "Bootable x86-64 Alpine Linux installer, native KVM/QEMU and management API. Validated non-overlapping GPT and FAT32 ESP, login-free local VGA and serial setup, BIOS optical installation and UEFI hybrid and conventional FAT32 USB installation with fresh firmware variables, installed disk boot, authentication and actual KVM lifecycle on CI163. Secure Boot is not supported; physical hardware compatibility varies. Optional storage companion: ghcr.io/theonemule/litevmm-storage:1.0.0." dist/*.iso dist/*.img dist/*.zip dist/SHA256SUMS dist/USB-SHA256SUMS
+          gh release create "v$v" --target "$GITHUB_SHA" --title "LiteVMM $v native hypervisor" --notes "Bootable x86-64 Alpine Linux installer, native KVM/QEMU and management API. Validated login-free local installer, authenticated installed console, non-overlapping GPT and FAT32 ESP, BIOS optical installation and UEFI raw USB installation with fresh firmware variables, installed disk boot, authentication and actual KVM lifecycle on CI163. Secure Boot is not supported; physical hardware compatibility varies. Optional storage companion: ghcr.io/theonemule/litevmm-storage:1.0.0." dist/*.iso dist/SHA256SUMS

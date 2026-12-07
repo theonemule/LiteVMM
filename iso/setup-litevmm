@@ -9,13 +9,32 @@ printf '\nLiteVMM %s - native x86-64 installation\n' "$(cat /opt/litevmm/VERSION
 lsblk -d -p -o NAME,SIZE,MODEL,TYPE
 printf 'Target disk (full /dev/ path, or cancel): '
 read -r disk
-case "$disk" in /dev/sd[a-z]*|/dev/vd[a-z]*|/dev/nvme[0-9]*n[0-9]*|/dev/mmcblk[0-9]*) ;; *) die 'Invalid or cancelled disk selection.';; esac
+printf "%s\n" "$disk" | grep -Eq '^/dev/(sd[a-z]+|vd[a-z]+|nvme[0-9]+n[0-9]+|mmcblk[0-9]+)$' || die 'Invalid or cancelled disk selection.'
 [ -b "$disk" ] && [ "$(lsblk -dn -o TYPE "$disk")" = disk ] || die 'Select a whole physical disk.'
 # Reject live USB, mounted target partitions, and active swap.
 if lsblk -nr -o MOUNTPOINT "$disk" | grep -q '[^[:space:]]'; then die 'Selected disk is mounted or in use.'; fi
 lsblk -nrpo NAME "$disk" | while read -r dev; do
   if grep -Fq "$dev " /proc/swaps; then exit 1; fi
 done || die 'Selected disk contains active swap.'
+# Lock after a valid disk selection, before confirmation or any changes.
+mkdir /run/litevmm-installer.lock 2>/dev/null || die 'Installation is active on another console.'
+live_grub_config=
+live_inittab=
+cleanup_install() {
+  rm -f /etc/litevmm-installed
+  if [ -n "$live_inittab" ]; then
+    cp "$live_inittab" /etc/inittab
+    rm -f "$live_inittab"
+  fi
+  if [ -n "$live_grub_config" ]; then
+    rm -f /etc/update-grub.conf
+    lbu exclude -r /etc/update-grub.conf >/dev/null 2>&1 || :
+  fi
+  rmdir /run/litevmm-installer.lock 2>/dev/null || :
+}
+trap cleanup_install EXIT
+trap 'exit 1' HUP INT TERM
+[ ! -e /run/litevmm-install-complete ] || die 'Installation already completed; remove the installation media and reboot.'
 printf 'All data on %s will be destroyed. Type ERASE to confirm: ' "$disk"
 read -r confirm
 [ "$confirm" = ERASE ] || die 'Cancelled; disk unchanged.'
@@ -48,21 +67,6 @@ printf 'pending\n' > /etc/litevmm-installed
 # Alpine's live APK transaction can trigger update-grub before the target
 # root exists. Suppress that trigger only in RAM, not in the installed OS.
 # The target's normal GRUB trigger must still build its disk configuration.
-live_grub_config=
-live_inittab=
-cleanup_install() {
-  rm -f /etc/litevmm-installed
-  if [ -n "$live_inittab" ]; then
-    cp "$live_inittab" /etc/inittab
-    rm -f "$live_inittab"
-  fi
-  if [ -n "$live_grub_config" ]; then
-    rm -f /etc/update-grub.conf
-    lbu exclude -r /etc/update-grub.conf >/dev/null 2>&1 || :
-  fi
-}
-trap cleanup_install EXIT
-trap 'exit 1' HUP INT TERM
 # Never copy the unauthenticated live-console entry into the installed system.
 live_inittab=$(mktemp)
 cp /etc/inittab "$live_inittab"
@@ -88,4 +92,5 @@ fi
 printf 'Installing LiteVMM onto %s.\n' "$disk"
 setup-disk -m sys -s 0 "$disk" || die 'Disk installation failed.'
 lsblk -nr -o TYPE "$disk" | grep -qx part || die 'No partitions created.'
+touch /run/litevmm-install-complete
 printf 'SUCCESS: LiteVMM installed to %s. Remove installation media and reboot.\n' "$disk"

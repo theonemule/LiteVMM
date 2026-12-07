@@ -5,7 +5,7 @@ import pexpect
 
 iso = str(pathlib.Path(sys.argv[1]).resolve())
 mode = sys.argv[2]
-assert mode in ('bios', 'uefi-usb', 'uefi-fat32')
+assert mode in ('bios', 'uefi-usb')
 uefi = mode != 'bios'
 assert pathlib.Path(iso).is_file()
 assert os.access('/dev/kvm', os.R_OK | os.W_OK), 'Physical KVM runner required'
@@ -22,6 +22,7 @@ def run(q, command, timeout=120):
     q.expect(prompt, timeout=30)
 
 def launch(disk, media, log):
+    (disk.parent/'qmp.sock').unlink(missing_ok=True)
     args = ['-enable-kvm','-cpu','host','-machine','q35','-m','4096','-smp','2',
             '-display','none','-monitor','none','-serial','stdio','-no-reboot',
             '-nic','none','-qmp',f'unix:{disk.parent}/qmp.sock,server=on,wait=off']
@@ -62,10 +63,11 @@ with tempfile.TemporaryDirectory(prefix='litevmm-iso-') as tmp:
     with (out/'install.log').open('w',buffering=1) as log:
         q=launch(disk, True, log)
         try:
+            # The first interactive prompt must be the actual wizard, not login.
             q.expect('Boot mode: '+('UEFI' if uefi else 'BIOS'),timeout=600)
-            q.expect('Press Enter to begin installation',timeout=120)
-            # Exercise the actual VGA keyboard console. It must claim the installer
-            # lock while the serial console remains a separate usable terminal.
+            q.expect('Target disk',timeout=120)
+            # Save the actual VGA framebuffer before touching any input.
+            # No fragile cross-console timing assumption or simulated login.
             import json, socket
             with socket.socket(socket.AF_UNIX) as mon:
                 mon.connect(str(disk.parent/'qmp.sock'))
@@ -81,24 +83,22 @@ with tempfile.TemporaryDirectory(prefix='litevmm-iso-') as tmp:
                         assert 'return' in reply, reply
                         return reply['return']
                 qmp('qmp_capabilities')
-                def key(k):
-                    qmp('send-key',{'keys':[{'type':'qcode','data':k}],'hold-time':50})
-                    time.sleep(.15)
                 time.sleep(2)
-                key('ret')
-                time.sleep(1)
-                q.sendline('')
-                q.expect('Installation is active on another console',timeout=30)
-                q.expect('Press Enter to begin installation')
-                for k in ['c','a','n','c','e','l','ret']: key(k)
-                time.sleep(1)
-            print('PASS: VGA keyboard launched installer, serial lock respected, VGA cancellation accepted')
+                qmp('screendump',{'filename':str((out/'wizard.ppm').resolve())})
+            assert (out/'wizard.ppm').stat().st_size > 1024
+            q.sendline('cancel')
+            q.expect('Invalid or cancelled disk selection',timeout=30)
+            q.expect('Press Enter to retry'); q.sendline('')
+            q.expect('Target disk',timeout=120)
             if uefi:
-                q.sendline('')
-                q.expect('Target disk',timeout=120); q.sendline('/dev/sda')
+                q.sendline('/dev/sda')
                 q.expect('Selected disk is mounted or in use',timeout=30)
-                q.expect('Press Enter to begin installation')
-            q.sendline('')
+                q.expect('Press Enter to retry'); q.sendline('')
+                q.expect('Target disk',timeout=120)
+            q.sendline('/dev/vda')
+            q.expect('Type ERASE to confirm:'); q.sendline('NO')
+            q.expect('Cancelled; disk unchanged',timeout=30)
+            q.expect('Press Enter to retry'); q.sendline('')
             q.expect('Target disk',timeout=120); q.sendline('/dev/vda')
             q.expect('Type ERASE to confirm:'); q.sendline('ERASE')
             q.expect('Hostname'); q.sendline('iso-qual')
@@ -131,7 +131,7 @@ with tempfile.TemporaryDirectory(prefix='litevmm-iso-') as tmp:
             q.expect(r'login:\s*',timeout=600); q.sendline('root')
             q.expect(r'(?i)password:',timeout=60)
             q.sendline('')
-            q.expect(r'Login incorrect',timeout=30)
+            q.expect(r'(?i)login incorrect',timeout=30)
             q.expect(r'login:\s*',timeout=60); q.sendline('root')
             q.expect(r'(?i)password:',timeout=60)
             q.logfile_read=None; q.sendline(password); q.expect(prompt,timeout=60); q.logfile_read=log

@@ -6,8 +6,8 @@ only as a disposable Alpine mkimage build environment.
 
 Build: `OUTDIR="$PWD/dist" tools/build-appliance-iso.sh`.
 
-Write the ISO directly to a USB stick (Rufus DD image mode, or an equivalent raw-image writer); do not extract its files. The image contains a dedicated FAT32 EFI System Partition and fallback x86-64 EFI loader, plus legacy BIOS optical boot support. Disable Secure Boot and enable virtualization in firmware. Boot the USB stick. The installer starts at the local display or serial console without a username or password. Press Enter, select the installation disk,
-and confirm ERASE. For firmware that rejects hybrid ISOs, use the [conventional FAT32 USB image or file archive](FAT32-USB.md). This destroys that disk's contents. Set a root recovery
+Write the ISO directly to a USB stick (Rufus DD image mode, or an equivalent raw-image writer); do not extract its files. The image contains a dedicated FAT32 EFI System Partition and fallback x86-64 EFI loader, plus legacy BIOS optical boot support. Disable Secure Boot and enable virtualization in firmware. Boot the USB stick. The local installation wizard opens automatically without a username or password. Select the installation disk,
+and confirm ERASE. This destroys that disk's contents. Set a root recovery
 password and separate web administrator credentials. Optionally choose a
 management NIC for DHCP. Remove the media and reboot. First boot configures the
 offline payload and starts the native services. The management interface is on
