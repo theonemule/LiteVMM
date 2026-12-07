@@ -26,7 +26,7 @@ cat > "$tmp/etc/network/interfaces" <<'NET'
 auto lo
 iface lo inet loopback
 NET
-printf 'LiteVMM installation media. Press Enter at the local installation console; no login required.\n' > "$tmp/etc/motd"
+printf 'LiteVMM installation media. The local installer opens automatically; no login required.\n' > "$tmp/etc/motd"
 ln -s /etc/init.d/networking "$tmp/etc/runlevels/boot/networking"
 ln -s /etc/init.d/local "$tmp/etc/runlevels/default/local"
 ln -s /etc/init.d/acpid "$tmp/etc/runlevels/default/acpid"

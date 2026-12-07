@@ -8,27 +8,25 @@ case "$(awk '$2=="/"{print $3;exit}' /proc/mounts)" in
   tmpfs|ramfs|rootfs|overlay) ;;
   *) exec /bin/login;;
 esac
-case "$(tty)" in /dev/tty1|/dev/ttyS0) ;; *) exec /bin/login;; esac
+case "$(tty)" in
+  /dev/tty1) chvt 1 2>/dev/null || :;;
+  /dev/ttyS0) ;;
+  *) exec /bin/login;;
+esac
 export TERM="${TERM:-linux}"
 while :; do
-  printf '\nLiteVMM %s - installation console\n' "$(cat /opt/litevmm/VERSION)"
-  if [ -d /sys/firmware/efi ]; then printf 'Boot mode: UEFI\n'; else printf 'Boot mode: BIOS\n'; fi
-  printf 'Press Enter to begin installation (no login required): '
-  IFS= read -r answer || exit 0
-  [ -z "$answer" ] || continue
-  if ! mkdir /run/litevmm-installer.lock 2>/dev/null; then
-    printf '\nInstallation is active on another console.\n'
-    continue
-  fi
-  trap 'rmdir /run/litevmm-installer.lock 2>/dev/null || :' EXIT
-  trap 'exit 1' HUP INT TERM
-  if /usr/local/sbin/setup-litevmm; then
+  if [ -e /run/litevmm-install-complete ]; then
     printf '\nInstallation complete. Remove the USB drive and press Enter to shut down: '
     IFS= read -r answer || exit 0
-    /sbin/poweroff
-    exit 0
+    exec /sbin/poweroff
   fi
-  rmdir /run/litevmm-installer.lock
-  trap - EXIT HUP INT TERM
-  printf '\nInstallation stopped. You may retry.\n'
+  printf '\nLiteVMM %s - installation console (no login required)\n' "$(cat /opt/litevmm/VERSION)"
+  if [ -d /sys/firmware/efi ]; then printf 'Boot mode: UEFI\n'; else printf 'Boot mode: BIOS\n'; fi
+  # Both local consoles may display the disk selection wizard immediately.
+  # setup-litevmm acquires an exclusive lock before any confirmation or changes.
+  if /usr/local/sbin/setup-litevmm; then
+    continue
+  fi
+  printf '\nInstallation stopped. Press Enter to retry: '
+  IFS= read -r answer || exit 0
 done
