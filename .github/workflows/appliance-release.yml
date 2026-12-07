@@ -1,12 +1,13 @@
 name: Native LiteVMM appliance ISO
 on:
   push:
-    branches: [appliance-v1.0.1, main]
+    branches: [main]
     paths:
       - 'iso/**'
       - 'tools/build-appliance-iso.sh'
       - 'tools/test-appliance-iso.sh'
       - 'tests/appliance-install.py'
+      - 'tests/verify-iso-uefi.py'
       - '.github/workflows/appliance-release.yml'
       - 'install.sh'
       - 'VERSION'
@@ -29,7 +30,7 @@ jobs:
           docker info >/dev/null
           bash -n install.sh tools/test-appliance-iso.sh
           for script in iso/setup-litevmm iso/*.sh iso/*.start tools/build-appliance-iso.sh; do sh -n "$script"; done
-          python3 -m py_compile tests/appliance-install.py
+          python3 -m py_compile tests/appliance-install.py tests/verify-iso-uefi.py iso/patch-mkimage-uefi.py
           bash tests/syntax-test.sh
       - run: |
           OUTDIR="$PWD/dist" tools/build-appliance-iso.sh
@@ -88,4 +89,4 @@ jobs:
           (cd dist && sha256sum -c SHA256SUMS)
           v="$(cat VERSION)"
           gh release view "v$v" >/dev/null 2>&1 && { echo 'Release already exists; refusing to replace it'; exit 1; }
-          gh release create "v$v" --target "$GITHUB_SHA" --title "LiteVMM $v native hypervisor" --notes "Bootable x86-64 Alpine Linux installer, native KVM/QEMU and management API. Tested offline installation, disk boot, authentication and actual KVM lifecycle on CI163. Optional storage companion: ghcr.io/theonemule/litevmm-storage:1.0.0." dist/*.iso dist/SHA256SUMS
+          gh release create "v$v" --target "$GITHUB_SHA" --title "LiteVMM $v native hypervisor" --notes "Bootable x86-64 Alpine Linux installer, native KVM/QEMU and management API. Validated non-overlapping GPT and FAT32 ESP, BIOS optical installation and UEFI raw USB installation with fresh firmware variables, installed disk boot, authentication and actual KVM lifecycle on CI163. Secure Boot is not supported; physical hardware compatibility varies. Optional storage companion: ghcr.io/theonemule/litevmm-storage:1.0.0." dist/*.iso dist/SHA256SUMS

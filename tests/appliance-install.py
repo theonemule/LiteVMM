@@ -4,11 +4,14 @@ import os, pathlib, re, secrets, subprocess, sys, tempfile, time
 import pexpect
 
 iso = str(pathlib.Path(sys.argv[1]).resolve())
+mode = sys.argv[2]
+assert mode in ('bios', 'uefi-usb')
+uefi = mode == 'uefi-usb'
 assert pathlib.Path(iso).is_file()
 assert os.access('/dev/kvm', os.R_OK | os.W_OK), 'Physical KVM runner required'
 password = secrets.token_hex(20)
 prompt = r'#\s*(?:\x1b\[[0-9;]*[A-Za-z])*$'
-out = pathlib.Path('dist/appliance-test')
+out = pathlib.Path('dist/appliance-test') / mode
 out.mkdir(parents=True, exist_ok=True)
 
 def run(q, command, timeout=120):
@@ -21,11 +24,33 @@ def run(q, command, timeout=120):
 def launch(disk, media, log):
     args = ['-enable-kvm','-cpu','host','-machine','q35','-m','4096','-smp','2',
             '-display','none','-monitor','none','-serial','stdio','-no-reboot',
-            '-nic','none','-drive',f'file={disk},format=qcow2,if=virtio']
-    if media:
-        args += ['-cdrom',iso,'-boot','d']
+            '-nic','none']
+    if uefi:
+        # Start with fresh NVRAM on both boots: prove the removable-media path
+        # works without a saved boot entry, including the installed disk.
+        import shutil
+        vars_path = disk.parent / ('media-vars.fd' if media else 'disk-vars.fd')
+        shutil.copyfile('/usr/share/OVMF/OVMF_VARS_4M.fd',vars_path)
+        args += ['-drive','if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd',
+                 '-drive',f'if=pflash,format=raw,file={vars_path}',
+                 '-drive',f'if=none,id=target,file={disk},format=qcow2',
+                 '-device','virtio-blk-pci,drive=target,bootindex=2']
+        if media:
+            # ISO bytes presented as a USB mass-storage disk, NOT a CD-ROM.
+            # Snapshot protects the immutable source image from guest writes.
+            usb = disk.parent / 'usb.img'
+            shutil.copyfile(iso, usb)
+            with usb.open('r+b') as f:
+                f.truncate(max(2*1024**3, usb.stat().st_size + 128*1024**2))
+            args += ['-device','qemu-xhci,id=xhci',
+                     '-drive',f'if=none,id=installusb,file={usb},format=raw,snapshot=on',
+                     '-device','usb-storage,bus=xhci.0,drive=installusb,bootindex=1']
     else:
-        args += ['-boot','c']
+        args += ['-drive',f'file={disk},format=qcow2,if=virtio']
+        if media:
+            args += ['-cdrom',iso,'-boot','d']
+        else:
+            args += ['-boot','c']
     q=pexpect.spawn('qemu-system-x86_64',args,encoding='utf-8',codec_errors='ignore',timeout=120)
     q.setecho(False)
     q.logfile_read=log
@@ -40,6 +65,15 @@ with tempfile.TemporaryDirectory(prefix='litevmm-iso-') as tmp:
             q.expect(r'login:\s*',timeout=600)
             q.sendline('root')
             q.expect(prompt,timeout=120)
+            if uefi:
+                run(q,'test -d /sys/firmware/efi && test -b /dev/sda && readlink -f /sys/block/sda/device | grep -q /usb')
+                # Installer must refuse to erase the mounted installation stick.
+                q.sendline('setup-litevmm')
+                q.expect('Target disk',timeout=120); q.sendline('/dev/sda')
+                q.expect('Selected disk is mounted or in use',timeout=30)
+                q.expect(prompt)
+            else:
+                run(q,'test ! -d /sys/firmware/efi')
             q.sendline('setup-litevmm')
             q.expect('Target disk',timeout=120); q.sendline('/dev/vda')
             q.expect('Type ERASE to confirm:'); q.sendline('ERASE')
@@ -71,6 +105,10 @@ with tempfile.TemporaryDirectory(prefix='litevmm-iso-') as tmp:
             q.expect(r'(?i)password:',timeout=60)
             q.logfile_read=None; q.sendline(password); q.expect(prompt,timeout=60); q.logfile_read=log
             run(q,'for i in $(seq 1 120); do [ "$(cat /etc/litevmm-installed)" = complete ] && break; sleep 5; done; cat /var/log/litevmm-firstboot.log; test "$(cat /etc/litevmm-installed)" = complete',timeout=660)
+            if uefi:
+                run(q,'test -d /sys/firmware/efi && test ! -b /dev/sda && find /boot -iname bootx64.efi | grep -q .')
+            else:
+                run(q,'test ! -d /sys/firmware/efi')
             run(q,'test -c /dev/kvm && test "$(uname -m)" = x86_64 && ! command -v docker')
             run(q,'test "$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:5186/api/system)" = 401')
             q.logfile_read=None
@@ -86,4 +124,4 @@ with tempfile.TemporaryDirectory(prefix='litevmm-iso-') as tmp:
             q.sendline('poweroff'); q.expect(pexpect.EOF,timeout=120)
         finally:
             q.close(force=True)
-    print('PASS: offline ISO disk install, installed boot, authenticated API, real nested KVM lifecycle, no Docker')
+    print(f'PASS [{mode}]: offline ISO disk install, installed boot, authenticated API, real nested KVM lifecycle, no Docker')

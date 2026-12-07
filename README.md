@@ -1,4 +1,4 @@
-# LiteVMM 1.0.1
+# LiteVMM 1.0.2
 
 > **Documentation** lives in its own repository,
 > [theonemule/LiteVMM-Docs](https://github.com/theonemule/LiteVMM-Docs): the

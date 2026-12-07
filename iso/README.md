@@ -6,7 +6,7 @@ only as a disposable Alpine mkimage build environment.
 
 Build: `OUTDIR="$PWD/dist" tools/build-appliance-iso.sh`.
 
-Boot the resulting ISO with virtualization enabled in firmware. Log in locally
+Write the ISO directly to a USB stick (Rufus DD image mode, or an equivalent raw-image writer); do not extract its files. The image contains a dedicated FAT32 EFI System Partition and fallback x86-64 EFI loader, plus legacy BIOS optical boot support. Disable Secure Boot and enable virtualization in firmware. Boot the USB stick. Log in locally
 as root on the live media, run `setup-litevmm`, select the installation disk,
 and confirm ERASE. This destroys that disk's contents. Set a root recovery
 password and separate web administrator credentials. Optionally choose a
@@ -16,7 +16,7 @@ port 5186; use only a trusted management network. Configure TLS before exposing
 the console to an untrusted network. Inspect /var/log/litevmm-firstboot.log if
 initialization fails.
 
-GitHub Actions builds and checksums the actual ISO on ci163-litevmm and verifies installation
+GitHub Actions requires valid GPT checksums, a non-overlapping FAT32 ESP and the fallback BOOTX64.EFI loader, then performs both BIOS optical and UEFI raw USB installs, each followed by a boot from the installed disk. UEFI uses fresh OVMF variables to exercise fallback boot. Actual physical hardware compatibility is not guaranteed. GitHub Actions builds and checksums the actual ISO on ci163-litevmm and verifies installation
 and native KVM guest lifecycle on a physical self-hosted KVM runner (isolated QA container with only the hardware KVM device passed through) before
 publication. The optional remote storage companion is distributed separately:
 `docker pull ghcr.io/theonemule/litevmm-storage:1.0.0`.

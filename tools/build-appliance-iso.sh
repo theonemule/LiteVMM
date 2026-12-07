@@ -31,7 +31,7 @@ docker create --name "$BUILD_CONTAINER" \
   -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
   "alpine:$ALPINE_VERSION" /bin/sh -euxc '
     mkdir -p /out
-    apk add --no-cache abuild apk-tools alpine-conf busybox fakeroot git syslinux xorriso squashfs-tools grub mtools dosfstools curl ca-certificates
+    apk add --no-cache abuild apk-tools alpine-conf busybox fakeroot git syslinux xorriso squashfs-tools grub mtools dosfstools curl ca-certificates python3
     # Limit squashfs compression concurrency and RAM. The default worker
     # count can exhaust a 16 GiB CI/dev box while building the kernel modloop.
     mv /usr/bin/mksquashfs /usr/bin/mksquashfs.real
@@ -41,6 +41,7 @@ docker create --name "$BUILD_CONTAINER" \
     chmod 0755 /usr/bin/mksquashfs
     git clone --depth 1 --filter=blob:none --sparse --branch "$ALPINE_BRANCH" https://github.com/alpinelinux/aports.git /tmp/aports
     git -C /tmp/aports sparse-checkout set scripts
+    python3 /src/iso/patch-mkimage-uefi.py /tmp/aports/scripts/mkimg.base.sh
     cp /src/iso/mkimg.litevmm.sh /src/iso/genapkovl-litevmm.sh /tmp/aports/scripts/
     chmod +x /tmp/aports/scripts/genapkovl-litevmm.sh
     cp -a /src /tmp/litevmm-src
