@@ -1,0 +1,70 @@
+name: Conventional FAT32 UEFI USB installer
+on:
+  push:
+    branches: [usb-fat32/1.0.2]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: litevmm-fat32-1.0.2
+  cancel-in-progress: false
+jobs:
+  qualify:
+    runs-on: [self-hosted, ci163-litevmm]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download the exact qualified ISO
+        run: |
+          set -euo pipefail
+          mkdir -p dist/usb
+          curl -fL --retry 3 https://github.com/theonemule/LiteVMM/releases/download/v1.0.2/litevmm-1.0.2-x86_64.iso -o dist/input.iso
+          echo "77b2a28c8f8e135fc7d2b24fb9b84f4be031767bdac3a8687bace7010c5e88e4  dist/input.iso" | sha256sum -c -
+      - name: Create plain FAT32 USB media and file archive
+        run: sh tools/build-fat32-usb.sh dist/input.iso dist/usb
+      - name: Boot from USB with fresh UEFI NVRAM and install to a blank disk
+        run: |
+          set -euo pipefail
+          mkdir -p dist/appliance-test
+          tag="litevmm-usb-qa:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'docker image rm "$tag" >/dev/null 2>&1 || true' EXIT
+          docker build -t "$tag" - <<'DOCKER'
+          FROM ubuntu:24.04
+          RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils python3 python3-pexpect ovmf ca-certificates && rm -rf /var/lib/apt/lists/*
+          DOCKER
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+            --device /dev/kvm --group-add "$(stat -c %g /dev/kvm)" --user "$(id -u):$(id -g)" \
+            --mount "type=bind,src=$PWD,dst=/src,readonly" \
+            --mount "type=bind,src=$PWD/dist/appliance-test,dst=/src/dist/appliance-test" \
+            --workdir /src "$tag" python3 tests/appliance-install.py /src/dist/usb/litevmm-1.0.2-uefi-usb.img uefi-usb
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fat32-uefi-evidence
+          path: dist/appliance-test/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fat32-uefi-media
+          path: dist/usb/
+          compression-level: 0
+          if-no-files-found: error
+  publish:
+    needs: qualify
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: fat32-uefi-media
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: theonemule/LiteVMM
+        run: |
+          set -euo pipefail
+          (cd dist; sha256sum -c USB-SHA256SUMS)
+          test "$(gh api repos/$GH_REPO/git/ref/tags/v1.0.2 --jq .object.sha)" = "469fc8ee7d6d3152a2004f362fc3eebb89051ae4"
+          gh release upload v1.0.2 dist/*.img dist/*.zip dist/USB-SHA256SUMS
