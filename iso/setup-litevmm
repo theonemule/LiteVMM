@@ -44,7 +44,36 @@ htpasswd -c /etc/lighttpd/vmapi.htpasswd "$user" || die 'Web credentials setup f
 test -s /etc/lighttpd/vmapi.htpasswd || die 'Missing web credentials.'
 # Ensure the boot configuration and application payload are persisted via lbu.
 printf 'pending\n' > /etc/litevmm-installed
-trap 'rm -f /etc/litevmm-installed' EXIT HUP INT TERM
+# Alpine's live APK transaction can trigger update-grub before the target
+# root exists. Suppress that trigger only in RAM, not in the installed OS.
+# The target's normal GRUB trigger must still build its disk configuration.
+live_grub_config=
+cleanup_install() {
+  rm -f /etc/litevmm-installed
+  if [ -n "$live_grub_config" ]; then
+    rm -f /etc/update-grub.conf
+    lbu exclude -r /etc/update-grub.conf >/dev/null 2>&1 || :
+  fi
+}
+trap cleanup_install EXIT
+trap 'exit 1' HUP INT TERM
+if [ -d /sys/firmware/efi ]; then
+  [ ! -e /etc/update-grub.conf ] || die 'Unexpected live GRUB configuration'
+  live_grub_config=1
+  printf 'disable_trigger=1\n' > /etc/update-grub.conf
+  lbu exclude /etc/update-grub.conf || die 'Cannot exclude temporary GRUB configuration'
+  # Verify the actual backup archive, since setup-disk imports it to disk.
+  overlay=$(mktemp)
+  if ! lbu package - > "$overlay"; then
+    rm -f "$overlay"
+    die 'Cannot verify live overlay'
+  fi
+  if tar -tzf "$overlay" | grep -Eq '(^|/)etc/update-grub\.conf$'; then
+    rm -f "$overlay"
+    die 'Live GRUB configuration would leak to disk'
+  fi
+  rm -f "$overlay"
+fi
 printf 'Installing LiteVMM onto %s.\n' "$disk"
 setup-disk -m sys -s 0 "$disk" || die 'Disk installation failed.'
 lsblk -nr -o TYPE "$disk" | grep -qx part || die 'No partitions created.'

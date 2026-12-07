@@ -90,9 +90,12 @@ with tempfile.TemporaryDirectory(prefix='litevmm-iso-') as tmp:
             q.sendline(password)
             q.expect(r'(?i)re-type new password:',timeout=60); q.sendline(password)
             q.logfile_read=log
-            i=q.expect([r'(?is)erase.*continue.*\(y/n\)',r'SUCCESS: LiteVMM installed to /dev/vda'],timeout=900)
+            i=q.expect([r'(?is)erase.*continue.*\(y/n\)',r'SUCCESS: LiteVMM installed to /dev/vda',r'ERROR: Disk installation failed\.',r'ERROR: (?:Cannot|Live GRUB|Unexpected live GRUB)[^\r\n]*'],timeout=900)
+            if i >= 2: raise RuntimeError('Installer reported failure: '+q.match.group(0))
             if i==0:
-                q.sendline('y'); q.expect('SUCCESS: LiteVMM installed to /dev/vda',timeout=900)
+                q.sendline('y')
+                if q.expect(['SUCCESS: LiteVMM installed to /dev/vda','ERROR: Disk installation failed.'],timeout=900):
+                    raise RuntimeError('Installer reported disk installation failure')
             q.expect(prompt)
             q.sendline('poweroff')
             q.expect(pexpect.EOF,timeout=120)
@@ -106,7 +109,7 @@ with tempfile.TemporaryDirectory(prefix='litevmm-iso-') as tmp:
             q.logfile_read=None; q.sendline(password); q.expect(prompt,timeout=60); q.logfile_read=log
             run(q,'for i in $(seq 1 120); do [ "$(cat /etc/litevmm-installed)" = complete ] && break; sleep 5; done; cat /var/log/litevmm-firstboot.log; test "$(cat /etc/litevmm-installed)" = complete',timeout=660)
             if uefi:
-                run(q,'test -d /sys/firmware/efi && test ! -b /dev/sda && find /boot -iname bootx64.efi | grep -q .')
+                run(q,'test -d /sys/firmware/efi && test ! -b /dev/sda && ! grep -q "^disable_trigger=1" /etc/update-grub.conf 2>/dev/null && test -s /boot/grub/grub.cfg && find /boot -iname bootx64.efi | grep -q .')
             else:
                 run(q,'test ! -d /sys/firmware/efi')
             run(q,'test -c /dev/kvm && test "$(uname -m)" = x86_64 && ! command -v docker')
